@@ -1,0 +1,20 @@
+# flutter / dart generated outputs
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+coverage/
+pubspec.lock
+.idea/
+.vscode/
+android/
+ios/
+linux/
+macos/
+windows/
+assets/audio/*.wav
+assets/audio/manifest.json
+!assets/audio/.gitkeep
+*.apk
+*.aab
