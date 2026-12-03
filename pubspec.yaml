@@ -1,7 +1,7 @@
 name: echo_front
 description: Audio-first accessible MOBA vertical slice with acoustic occlusion.
 publish_to: none
-version: 0.2.0+2
+version: 0.3.0+3
 environment:
   sdk: '>=3.11.0 <4.0.0'
 dependencies:
@@ -9,6 +9,7 @@ dependencies:
     sdk: flutter
   flutter_soloud: ^5.4.3
   flutter_tts: ^4.2.5
+  web_socket_channel: ^3.0.3
 dev_dependencies:
   flutter_test:
     sdk: flutter
