@@ -148,6 +148,7 @@ pub struct Frame {
     pub units:Vec<Unit>, pub altar:Point, pub altar_team:Option<String>,
     pub altar_progress:f64, pub elapsed_seconds:u64, pub players_connected:usize,
     pub ready_count:usize, pub required_players:usize,
+    pub cooldowns:[f64;3], pub attack_cooldown:f64, pub scan_cooldown:f64,
 }
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -761,6 +762,10 @@ impl Arena {
                &&los(me.pos,u.pos)
         }).cloned().collect();
         let team_index=me.team_idx();
+        let cooldowns=me.skills.map(|expiry|
+            (expiry.saturating_sub(self.tick) as f64)/20.0);
+        let attack_cooldown=(me.next_attack.saturating_sub(self.tick) as f64)/20.0;
+        let scan_cooldown=(me.next_scan.saturating_sub(self.tick) as f64)/20.0;
         let scoreboard=if self.phase==MatchPhase::Finished{
             self.players.values().map(|p|ScoreLine{
                 id:p.id,name:p.name.clone(),team:p.team.clone(),hero:p.hero.clone(),
@@ -770,6 +775,7 @@ impl Arena {
         Some(Frame{tick:self.tick,phase:self.phase.label().into(),winner:self.winner.clone(),
             scoreboard,
             me,allies,enemies,units,altar:self.altar,
+            cooldowns,attack_cooldown,scan_cooldown,
             altar_team:self.altar_owner.map(|t|side(t).into()),
             altar_progress:(self.altar_progress[team_index] as f64/100.0).min(1.0),
             elapsed_seconds:self.tick/20,players_connected:self.connected_count(),

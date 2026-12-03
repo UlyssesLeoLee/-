@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'audio/game_audio.dart';
+import 'game/missions.dart';
 import 'online/online_battle.dart';
 import 'game/geometry.dart';
 import 'game/world.dart';
@@ -41,6 +42,7 @@ class BattleScreen extends StatefulWidget {
 
 class _BattleScreenState extends State<BattleScreen> {
   GameWorld world = GameWorld();
+  TrainingMissions missions=TrainingMissions();
   final GameAudio sound = GameAudio();
   Timer? ticker;
   bool started = false, preparing = false, audioFailed = false;
@@ -77,8 +79,13 @@ class _BattleScreenState extends State<BattleScreen> {
     super.dispose();
   }
 
+  void _missionCompletedStage(){
+    sound.play('levelup');
+    _note(missions.prompt,speech:true);
+  }
   void _event(GameEvent event) {
     sound.play(event.cue);
+    if(missions.onEvent(event.cue))_missionCompletedStage();
     if (event.priority <= 1) {
       _note(event.message, speech: event.priority == 0);
       if (event.priority == 0) HapticFeedback.heavyImpact();
@@ -118,6 +125,7 @@ class _BattleScreenState extends State<BattleScreen> {
     sound.cancelSpeech();
     setState(() {
       world = GameWorld();
+      missions=TrainingMissions();
       lastScanTime = -999;
       knownEnemies.clear();
       seenAt.clear();
@@ -137,6 +145,7 @@ class _BattleScreenState extends State<BattleScreen> {
       HapticFeedback.mediumImpact();
     } else {
       sound.play('step', gain: .28);
+      if(missions.onMove())_missionCompletedStage();
       setState(() {});
     }
   }
@@ -178,6 +187,7 @@ class _BattleScreenState extends State<BattleScreen> {
       ? '前方没有获得直接回声'
       : '回声：' + echoes.take(6).map((h) => h.speech).join('；');
     _note(message);
+    if(missions.onScan(echoes.isNotEmpty))_missionCompletedStage();
     Future.delayed(const Duration(milliseconds: 1150), () {
       if (mounted && current == scanEpoch) {
         unawaited(sound.speak(message));
@@ -192,6 +202,7 @@ class _BattleScreenState extends State<BattleScreen> {
     for (final event in result.events) { _event(event); }
     for (final event in world.drainEvents()) { _event(event); }
     _note(result.reason);
+    if(result.succeeded&&missions.onSuccessfulAttack())_missionCompletedStage();
     if (!result.succeeded) sound.play('miss');
     setState(() {});
   }
@@ -202,6 +213,7 @@ class _BattleScreenState extends State<BattleScreen> {
     for (final event in result.events) { _event(event); }
     for (final event in world.drainEvents()) { _event(event); }
     _note(result.reason);
+    if(result.succeeded&&slot!=2&&missions.onSuccessfulAttack())_missionCompletedStage();
     if (!result.succeeded) sound.play('cooldown');
     setState(() {});
   }
@@ -226,6 +238,7 @@ class _BattleScreenState extends State<BattleScreen> {
 
   void _report() {
     final text = world.status +
+      '。当前训练目标：'+missions.prompt+
       '。已知敌人' + knownEnemies.where((id) =>
         world.actors.any((a) => a.id == id && a.side == Side.red && a.alive)
       ).length.toString() + '个。';
@@ -234,6 +247,7 @@ class _BattleScreenState extends State<BattleScreen> {
   }
 
 
+  void _readMission(){_note(missions.prompt,speech:true);}
   void _audioLab() {
     if (!sound.ready) {
       _note('请先点击开始训练以加载全部51种音效。');
@@ -445,6 +459,8 @@ class _BattleScreenState extends State<BattleScreen> {
               label: Text(preparing ? '正在加载原创音频…' : '开始训练 · 开启声音')),
             const SizedBox(height: 6),
           ],
+          if(started && !missions.completed) Semantics(liveRegion:true,
+            label:'当前训练目标',child:Text(missions.prompt,maxLines:2)),
           if (audioFailed) const Text('音频加载失败：本次不能验证听觉可玩性',
               style: TextStyle(color: Colors.amber)),
           Expanded(child: LayoutBuilder(builder: (context, constraints) {
@@ -455,6 +471,7 @@ class _BattleScreenState extends State<BattleScreen> {
                   SizedBox(height: 230, child: _arena()),
                   _navigation(), _abilities(),
                   _button('战况 I', Icons.speaker_notes, _report),
+                  _button('训练目标', Icons.flag, _readMission),
                   _button('装备 B', Icons.shopping_bag, _buy),
                 ]),
               );
@@ -465,6 +482,7 @@ class _BattleScreenState extends State<BattleScreen> {
                   Column(children: [
                     _navigation(),
                     _button('战况 I', Icons.speaker_notes, _report),
+                    _button('训练目标', Icons.flag, _readMission),
                     _button('装备 B', Icons.shopping_bag, _buy),
                   ]))),
                 const SizedBox(width: 10),

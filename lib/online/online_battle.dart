@@ -233,6 +233,21 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       socket!.sink.add(jsonEncode({'type':type,'seq':next,...params}));
     }catch(_){lost('网络操作发送失败');}
   }
+  String cooldownHint(int slot){
+    final list=frame?['cooldowns'];
+    if(list is! List||list.length<slot)return '冷却状态未知';
+    final seconds=(list[slot-1] as num?)?.toDouble()??0;
+    return seconds<=.05?'已就绪':
+      '冷却还剩'+seconds.toStringAsFixed(1)+'秒';
+  }
+  String get cooldownSummary {
+    final scan=(frame?['scan_cooldown'] as num?)?.toDouble()??0;
+    final attack=(frame?['attack_cooldown'] as num?)?.toDouble()??0;
+    return '。扫描'+(scan<=.05?'已就绪':'冷却'+scan.toStringAsFixed(1)+'秒')+
+      '；普攻'+(attack<=.05?'已就绪':'冷却'+attack.toStringAsFixed(1)+'秒')+
+      '；技能一'+cooldownHint(1)+'；技能二'+cooldownHint(2)+
+      '；终极技能'+cooldownHint(3);
+  }
   String get summary {
     final me=map(frame?['me']);
     if(me==null)return '等待首份战场数据';
@@ -241,7 +256,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       '。房间在线 '+(frame?['players_connected']??0).toString()+
       '，已准备 '+(frame?['ready_count']??0).toString()+'/'+
       (frame?['required_players']??2).toString()+
-      '。状态 '+(frame?['phase']??'waiting').toString();
+      '。状态 '+(frame?['phase']??'waiting').toString()+
+      (frame?['phase']=='fighting'?cooldownSummary:'');
   }
   void statusReport(){
     report(summary+'。已知敌人'+maps(frame?['enemies']).length.toString()+
@@ -484,9 +500,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
             action('声波探测 Space',()=>send('scan'),
               hint:'墙体遮挡后方敌人，120度声波扇区',prominent:true),
             action('普攻 J',()=>send('attack')),
-            action(skillLabel(1)+' K',()=>send('skill',{'slot':1})),
-            action(skillLabel(2)+' L',()=>send('skill',{'slot':2})),
-            action(skillLabel(3)+' O',()=>send('skill',{'slot':3})),
+            action(skillLabel(1)+' K',()=>send('skill',{'slot':1}),hint:cooldownHint(1)),
+            action(skillLabel(2)+' L',()=>send('skill',{'slot':2}),hint:cooldownHint(2)),
+            action(skillLabel(3)+' O',()=>send('skill',{'slot':3}),hint:cooldownHint(3)),
           ]))),
         ]);
       }
@@ -505,9 +521,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           Expanded(child:Column(children:[
             action('声波探测',()=>send('scan'),prominent:true),
             action('普攻',()=>send('attack')),
-            action(skillLabel(1),()=>send('skill',{'slot':1})),
-            action(skillLabel(2),()=>send('skill',{'slot':2})),
-            action(skillLabel(3),()=>send('skill',{'slot':3})),
+            action(skillLabel(1),()=>send('skill',{'slot':1}),hint:cooldownHint(1)),
+            action(skillLabel(2),()=>send('skill',{'slot':2}),hint:cooldownHint(2)),
+            action(skillLabel(3),()=>send('skill',{'slot':3}),hint:cooldownHint(3)),
             action('方位导航',spatialReport),
             action('装备购买',()=>send('buy')),
           ])),
