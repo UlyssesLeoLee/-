@@ -4,6 +4,9 @@ on:
     branches: [main, "feat/**"]
   pull_request:
   workflow_dispatch:
+concurrency:
+  group: echo-front-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -44,8 +47,8 @@ jobs:
         run: flutter pub get
       - name: Static analysis
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
-      - name: Game logic and widget tests
-        run: flutter test
+      - name: Deterministic Dart game-engine checks
+        run: dart run tool/verify_game.dart
       - name: Build installable Android debug APK
         run: flutter build apk --debug
       - name: Build web demo
@@ -62,3 +65,20 @@ jobs:
           path: build/web/
           if-no-files-found: error
           retention-days: 30
+  widget-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate required WAV assets
+        run: python3 tools/generate_audio.py
+      - name: Prepare Flutter project
+        run: |
+          flutter create --platforms=android,web --project-name echo_front .
+          flutter pub get
+      - name: Unit and widget tests (bounded)
+        run: timeout 180s flutter test --reporter expanded
