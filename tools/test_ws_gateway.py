@@ -139,6 +139,35 @@ def main(port):
             a2.until("frame")
         finally:
             a2.close()
+        # Full six-player queue is a separate match, never starts prematurely.
+        quick = [Client(port) for _ in range(6)]
+        try:
+            joins = []
+            for index, client in enumerate(quick):
+                client.send({"type": "join", "room": "quick",
+                    "name": "快速玩家"+str(index), "hero": "lyra",
+                    "resume_token": None})
+                joins.append(client.until("welcome"))
+            assert len({item["room"] for item in joins}) == 1, joins
+            assert joins[0]["room"].startswith("quick-"), joins
+            assert sorted(x["team"] for x in joins) == ["blue"]*3+["red"]*3
+            for client in quick[:-1]:
+                client.send({"type": "ready", "seq": 1})
+            waiting = quick[0].until("frame",lambda p:p["data"]["ready_count"]==5)
+            assert waiting["data"]["phase"] == "waiting"
+            assert waiting["data"]["required_players"] == 6
+            quick[-1].send({"type": "ready", "seq": 1})
+            for client in quick:
+                client.until("frame",lambda p:p["data"]["phase"]=="fighting")
+            quick[0].send({"type": "scan", "seq": 2})
+            quick[0].until("echoes")
+            print("PASS: actual six-player quick queue, two teams, all-ready gate, battle sonar")
+        finally:
+            for client in quick:
+                try:
+                    client.close()
+                except OSError:
+                    pass
         print("PASS: WebSocket handshake, teams, ready, battle, sonar, replay rejection, reconnect")
     finally:
         try:

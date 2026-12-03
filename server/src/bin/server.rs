@@ -7,7 +7,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use echo_front_authority::online::{Arena, Command};
+use echo_front_authority::online::{Arena, Command, MatchPhase};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -95,22 +95,43 @@ async fn connection(stream:WebSocket,state:ServerState){
         let _=send_json(&mut write,json!({"type":"error",
             "message":"首条消息必须为 join"})).await;return;
     };
-    let Some(room)=validate_room(&room) else {
+    let Some(requested)=validate_room(&room) else {
         let _=send_json(&mut write,json!({"type":"error",
             "message":"房间号必须为3至28位字母、数字、短横线或下划线"})).await;
         return;
     };
-    let arena={
+    let candidate={
         let mut rooms=state.rooms.lock().await;
-        if !rooms.contains_key(&room)&&rooms.len()>=128 {
+        let mut actual_room=requested.clone();
+        if requested=="quick"{
+            for (name,slot) in rooms.iter(){
+                if !name.starts_with("quick-"){continue;}
+                let match_state=slot.arena.lock().await;
+                if match_state.phase==MatchPhase::Waiting &&
+                    match_state.players.len()<6 &&
+                    match_state.players.values().all(|p|p.connected){
+                    actual_room=name.clone();
+                    break;
+                }
+            }
+            if actual_room=="quick" {
+                actual_room=format!("quick-{}",Uuid::new_v4().simple()
+                    .to_string().chars().take(12).collect::<String>());
+            }
+        }
+        if !rooms.contains_key(&actual_room)&&rooms.len()>=128{
             None
-        } else {
-            Some(rooms.entry(room.clone()).or_insert_with(||RoomSlot{
-                arena:Arc::new(Mutex::new(Arena::new())),idle:0
-            }).arena.clone())
+        }else{
+            let is_fast=actual_room.starts_with("quick-");
+            let arena=rooms.entry(actual_room.clone()).or_insert_with(||RoomSlot{
+                arena:Arc::new(Mutex::new(if is_fast{
+                    Arena::for_full_team_queue()
+                }else{Arena::new()})),idle:0
+            }).arena.clone();
+            Some((actual_room,arena))
         }
     };
-    let Some(arena)=arena else {
+    let Some((room,arena))=candidate else {
         let _=send_json(&mut write,json!({"type":"error",
             "message":"房间已达到开发服务器容量上限"})).await;
         return;

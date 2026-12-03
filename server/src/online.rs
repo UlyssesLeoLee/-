@@ -141,7 +141,7 @@ pub struct Frame {
     pub me:Player, pub allies:Vec<Player>, pub enemies:Vec<LastSeen>,
     pub units:Vec<Unit>, pub altar:Point, pub altar_team:Option<String>,
     pub altar_progress:f64, pub elapsed_seconds:u64, pub players_connected:usize,
-    pub ready_count:usize,
+    pub ready_count:usize, pub required_players:usize,
 }
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -167,6 +167,7 @@ impl RuleError {
 }
 pub struct Arena {
     pub tick:u64, pub phase:MatchPhase, pub winner:Option<String>,
+    pub required_players:usize,
     pub players:BTreeMap<u64,Player>,
     pub units:BTreeMap<u64,Unit>,
     pub events:BTreeMap<u64,VecDeque<Event>>,
@@ -181,7 +182,8 @@ impl Default for Arena { fn default()->Self {Self::new()} }
 impl Arena {
     pub fn new()->Self {
         let mut a=Self {
-            tick:0,phase:MatchPhase::Waiting,winner:None,players:BTreeMap::new(),
+            tick:0,phase:MatchPhase::Waiting,winner:None,
+            required_players:2,players:BTreeMap::new(),
             units:BTreeMap::new(),events:BTreeMap::new(),known:BTreeMap::new(),
             next_unit:10000,last_wave:0,known_units:BTreeMap::new(),
             contacts:BTreeSet::new(),altar:Point{x:10.0,y:6.0},
@@ -195,6 +197,11 @@ impl Arena {
             }
             a.spawn_unit("core",t,Point{x:if t==0 {1.0}else{19.0},y:6.0},320,0);
         }
+        a
+    }
+    pub fn for_full_team_queue()->Self{
+        let mut a=Self::new();
+        a.required_players=6;
         a
     }
     fn spawn_unit(&mut self,kind:&str,t:usize,pos:Point,hp:i32,lane:usize) {
@@ -258,7 +265,8 @@ impl Arena {
             if let Some(p)=self.players.get_mut(&id) {p.ready=true;p.seq=seq;}
             let a=self.players.values().any(|p|p.ready && p.team=="blue");
             let b=self.players.values().any(|p|p.ready && p.team=="red");
-            if a && b && self.players.values().all(|p|p.ready && p.connected) {
+            if a && b && self.players.len()>=self.required_players &&
+                self.players.values().all(|p|p.ready && p.connected) {
                 self.phase=MatchPhase::Fighting;self.tick=0;self.last_wave=0;self.spawn_wave();
                 self.broadcast(Event::new("match_start","战斗开始，协同推进两路并摧毁敌方基地",0));
             } else {self.emit_to(id,Event::new("ui_confirm","已准备，等待其余玩家",2));}
@@ -732,7 +740,8 @@ impl Arena {
             altar_team:self.altar_owner.map(|t|side(t).into()),
             altar_progress:(self.altar_progress[team_index] as f64/100.0).min(1.0),
             elapsed_seconds:self.tick/20,players_connected:self.connected_count(),
-            ready_count:self.players.values().filter(|p|p.ready).count()})
+            ready_count:self.players.values().filter(|p|p.ready).count(),
+            required_players:self.required_players})
     }
 }
 #[cfg(test)]
@@ -822,6 +831,18 @@ mod tests {
         for _ in 0..16 {a.step();}
         a.command(1,4,Command::Attack).unwrap();
         assert!(a.players.get(&2).unwrap().hp<old_hp);
+    }
+    #[test]
+    fn fast_queue_waits_for_all_six_ready(){
+        let mut a=Arena::for_full_team_queue();
+        for i in 1..=5{a.join(i,format!("玩家{i}"),"lyra",format!("q{i}")).unwrap();}
+        for i in 1..=5{a.command(i,1,Command::Ready).unwrap();}
+        assert_eq!(a.phase,MatchPhase::Waiting);
+        assert_eq!(a.frame(1).unwrap().required_players,6);
+        a.join(6,"最后一人".into(),"guardian","q6".into()).unwrap();
+        assert_eq!(a.phase,MatchPhase::Waiting);
+        a.command(6,1,Command::Ready).unwrap();
+        assert_eq!(a.phase,MatchPhase::Fighting);
     }
     #[test]
     fn team_ping_never_reaches_enemy_queues(){

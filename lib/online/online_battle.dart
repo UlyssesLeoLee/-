@@ -20,6 +20,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   WebSocketChannel? socket;
   StreamSubscription<dynamic>? subscription;
   String hero = 'lyra', notice = '填写房间信息后进入联机对战';
+  int guideStep = 0;
   String team = '', token = '';
   bool connected = false, connecting = false, prepared = false;
   bool audioError = false;
@@ -127,6 +128,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         setState((){
           connected=true;connecting=false;
           team=(packet['team']??'').toString();
+          room.text=(packet['room']??room.text).toString();
           token=(packet['resume_token']??'').toString();
           final last=(packet['last_seq'] as num?)?.toInt()??0;
           if(last>sequence)sequence=last;
@@ -231,7 +233,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     return '生命 '+(me['hp']??0).toString()+'/'+(me['max_hp']??0).toString()+
       '，等级'+(me['level']??1).toString()+'，金币'+(me['gold']??0).toString()+
       '。房间在线 '+(frame?['players_connected']??0).toString()+
-      '，已准备 '+(frame?['ready_count']??0).toString()+
+      '，已准备 '+(frame?['ready_count']??0).toString()+'/'+
+      (frame?['required_players']??2).toString()+
       '。状态 '+(frame?['phase']??'waiting').toString();
   }
   void statusReport(){
@@ -274,6 +277,26 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     report(terms.isEmpty?'附近没有可识别的导航目标，请先扫描':
       terms.join('；'),urgent:true);
   }
+  static const _guideText=<String>[
+    '第一课：这是听觉优先的双路 MOBA。敌我位置不靠屏幕地图猜测，先按声波扫描，再根据方位和距离判断目标。',
+    '第二课：点击前进、后退或左右移动会开始持续移动，再次点击相同方向或按停止移动即可停下。转向每次三十度。',
+    '第三课：声波可以在前方一百二十度探测九米。墙体会反射声波并阻挡墙后单位，左中右可由声像和方向语音辨别。',
+    '第四课：技能一是角色专属攻击或治疗，技能二回复生命，技能三是终极技。技能有冷却。普通攻击必须先发现目标，或与敌人发生近距离接触。',
+    '第五课：与队友推动日线和月线兵线，摧毁至少一座敌方防御塔，再攻击敌方基地。祭坛需要五秒控制。可随时查询战况和空间导航。祝你好运。',
+  ];
+  void guide(){
+    final index=guideStep;
+    guideStep=(guideStep+1)%_guideText.length;
+    report('新手引导第'+(index+1).toString()+'课：'+_guideText[index],
+      urgent:true);
+  }
+  String skillLabel(int slot){
+    final role=(map(frame?['me'])?['hero']??hero).toString();
+    if(slot==1)return role=='harmonia'?'治疗音律':
+      role=='guardian'?'神盾穿刺':'共鸣音矢';
+    if(slot==2)return role=='guardian'?'神盾坚守':'自愈防护';
+    return role=='harmonia'?'团队共鸣治疗':'回声风暴';
+  }
   Widget action(String label,VoidCallback onClick,{String? hint,bool prominent=false}){
     final child=prominent
       ? FilledButton(onPressed:connected?onClick:null,child:Text(label))
@@ -309,6 +332,12 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       const SizedBox(height:12),
       FilledButton.icon(onPressed:connecting?null:joinRoom,
         icon:const Icon(Icons.wifi),label:Text(connecting?'连接中':'加入 / 重连')),
+      OutlinedButton.icon(onPressed:connecting?null:(){
+        room.text='quick';joinRoom();
+      },icon:const Icon(Icons.groups),
+        label:const Text('快速匹配 3v3（凑齐六人再开始）')),
+      TextButton.icon(onPressed:guide,icon:const Icon(Icons.hearing),
+        label:const Text('新手语音引导（共五课）')),
       Semantics(liveRegion:true,child:Text(notice)),
       if(audioError)const Text('警告：音频未正常加载，不适合进行听觉无障碍验收。',
           style:TextStyle(color:Colors.amber)),
@@ -323,6 +352,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         maxLines:2,overflow:TextOverflow.ellipsis)),
       IconButton(tooltip:'播报战况',onPressed:statusReport,
         icon:const Icon(Icons.record_voice_over)),
+      IconButton(tooltip:'下一条新手语音引导',onPressed:guide,
+        icon:const Icon(Icons.help_outline)),
       IconButton(tooltip:audio.speechEnabled?'关闭语音':'开启语音',
         onPressed:()=>setState(()=>audio.speechEnabled=!audio.speechEnabled),
         icon:Icon(audio.speechEnabled?Icons.voice_over_off:Icons.spatial_audio)),
@@ -364,9 +395,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
             action('声波探测 Space',()=>send('scan'),
               hint:'墙体遮挡后方敌人，120度声波扇区',prominent:true),
             action('普攻 J',()=>send('attack')),
-            action('技能一 K',()=>send('skill',{'slot':1})),
-            action('技能二 L',()=>send('skill',{'slot':2})),
-            action('终极技 O',()=>send('skill',{'slot':3})),
+            action(skillLabel(1)+' K',()=>send('skill',{'slot':1})),
+            action(skillLabel(2)+' L',()=>send('skill',{'slot':2})),
+            action(skillLabel(3)+' O',()=>send('skill',{'slot':3})),
           ]))),
         ]);
       }
@@ -385,9 +416,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           Expanded(child:Column(children:[
             action('声波探测',()=>send('scan'),prominent:true),
             action('普攻',()=>send('attack')),
-            action('技能一',()=>send('skill',{'slot':1})),
-            action('技能二',()=>send('skill',{'slot':2})),
-            action('终极技',()=>send('skill',{'slot':3})),
+            action(skillLabel(1),()=>send('skill',{'slot':1})),
+            action(skillLabel(2),()=>send('skill',{'slot':2})),
+            action(skillLabel(3),()=>send('skill',{'slot':3})),
             action('方位导航',spatialReport),
             action('装备购买',()=>send('buy')),
           ])),
