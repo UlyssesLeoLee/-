@@ -136,8 +136,14 @@ impl MatchPhase {
     }
 }
 #[derive(Clone, Debug, Serialize)]
+pub struct ScoreLine {
+    pub id:u64, pub name:String, pub team:String, pub hero:String,
+    pub kills:u32, pub deaths:u32, pub gold:u32, pub level:u32,
+}
+#[derive(Clone, Debug, Serialize)]
 pub struct Frame {
     pub tick:u64, pub phase:String, pub winner:Option<String>,
+    pub scoreboard:Vec<ScoreLine>,
     pub me:Player, pub allies:Vec<Player>, pub enemies:Vec<LastSeen>,
     pub units:Vec<Unit>, pub altar:Point, pub altar_team:Option<String>,
     pub altar_progress:f64, pub elapsed_seconds:u64, pub players_connected:usize,
@@ -735,7 +741,14 @@ impl Arena {
                &&los(me.pos,u.pos)
         }).cloned().collect();
         let team_index=me.team_idx();
+        let scoreboard=if self.phase==MatchPhase::Finished{
+            self.players.values().map(|p|ScoreLine{
+                id:p.id,name:p.name.clone(),team:p.team.clone(),hero:p.hero.clone(),
+                kills:p.kills,deaths:p.deaths,gold:p.gold,level:p.level,
+            }).collect()
+        }else{Vec::new()};
         Some(Frame{tick:self.tick,phase:self.phase.label().into(),winner:self.winner.clone(),
+            scoreboard,
             me,allies,enemies,units,altar:self.altar,
             altar_team:self.altar_owner.map(|t|side(t).into()),
             altar_progress:(self.altar_progress[team_index] as f64/100.0).min(1.0),
@@ -859,6 +872,7 @@ mod tests {
         a.step();
         assert_eq!(a.phase,MatchPhase::Finished);
         assert_eq!(a.winner,None);
+        assert_eq!(a.frame(1).unwrap().scoreboard.len(),2);
         assert!(a.drain(1).iter().any(|e|e.cue=="match_end"));
         assert!(a.drain(2).iter().any(|e|e.cue=="match_end"));
     }

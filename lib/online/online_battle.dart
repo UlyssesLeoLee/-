@@ -149,7 +149,12 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         }
         if(old!='finished'&&data['phase']=='finished'){
           final win=data['winner']==team;
-          report(data['winner']==null?'双方平局':(win?'胜利！敌方基地被摧毁':'比赛结束，我方落败'),urgent:true);
+          final me=map(data['me']);
+          final score='，个人击杀'+(me?['kills']??0).toString()+
+              '，死亡'+(me?['deaths']??0).toString();
+          report((data['winner']==null?'双方平局':
+             (win?'胜利！敌方基地被摧毁':'比赛结束，我方落败'))+score,
+             urgent:true);
         }
       case 'event':
         final ev=map(packet['data']);if(ev==null)return;
@@ -371,6 +376,26 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       FilledButton(onPressed:(){
         setState(()=>prepared=true);send('ready');
       },child:const Text('准备对战')),
+    if(frame?['phase']=='finished')
+      SizedBox(height:116,child:Semantics(
+        label:'本局成绩排行榜',
+        child:ListView.builder(
+          itemCount:maps(frame?['scoreboard']).length,
+          itemBuilder:(context,index){
+            final p=maps(frame?['scoreboard'])[index];
+            final label=(p['team']=='blue'?'蓝方 ':'红方 ')+
+              (p['name']??'玩家').toString()+
+              '，击杀'+(p['kills']??0).toString()+
+              '，阵亡'+(p['deaths']??0).toString()+
+              '，等级'+(p['level']??1).toString();
+            return Semantics(label:label,child:ListTile(
+              dense:true,title:Text(label,
+                maxLines:1,overflow:TextOverflow.ellipsis),
+              leading:const Icon(Icons.emoji_events),
+            ));
+          },
+        ),
+      )),
     Expanded(child:LayoutBuilder(builder:(context,layout){
       final arena=Semantics(label:'战术地图，敌方英雄仅显示最后一次合法探测位置',
         child:CustomPaint(painter:OnlineArenaPainter(frame),child:const SizedBox.expand()));

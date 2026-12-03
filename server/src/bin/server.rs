@@ -31,7 +31,7 @@ enum ClientMessage {
     Join{name:String,room:String,hero:String,resume_token:Option<String>},
     Ready{seq:u64},Move{seq:u64,forward:f64,strafe:f64},
     Rotate{seq:u64,steps:i32},Scan{seq:u64},
-    Attack{seq:u64},Skill{seq:u64,slot:usize},
+    Attack{seq:u64,target_id:Option<u64>},Skill{seq:u64,slot:usize},
     Buy{seq:u64},Ping{seq:u64},
 }
 fn validate_room(room:&str)->Option<String>{
@@ -50,7 +50,8 @@ fn parse_command(message:ClientMessage)->Option<(u64,Command)>{
         ClientMessage::Move{seq,forward,strafe}=>Some((seq,Command::Move{forward,strafe})),
         ClientMessage::Rotate{seq,steps}=>Some((seq,Command::Rotate{steps})),
         ClientMessage::Scan{seq}=>Some((seq,Command::Scan)),
-        ClientMessage::Attack{seq}=>Some((seq,Command::Attack)),
+        ClientMessage::Attack{seq,target_id}=>Some((seq,
+            match target_id{Some(id)=>Command::AttackTarget{target:id},None=>Command::Attack})),
         ClientMessage::Skill{seq,slot}=>Some((seq,Command::Skill{slot})),
         ClientMessage::Buy{seq}=>Some((seq,Command::Buy)),
         ClientMessage::Ping{seq}=>Some((seq,Command::Ping)),
