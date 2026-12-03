@@ -98,8 +98,10 @@ void main() {
   });
   test('offline attack and arrow cannot be used as free enemy radar',(){
     final world=GameWorld();
-    world.player.pos=const V2(12,9);
-    world.rival.pos=const V2(14,9);
+    // Isolate the enemy hero: at x=12 a public tower would legitimately be
+    // within the 5m arrow range, so that fixture is not a radar test.
+    world.player.pos=const V2(8,9);
+    world.rival.pos=const V2(10,9);
     final hp=world.rival.hp;
     final noRadar=world.attack();
     expect(noRadar.succeeded,false);
