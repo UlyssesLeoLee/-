@@ -359,7 +359,7 @@ mod tests {
         room.join(1, Team::Blue).unwrap();
         room.join(2, Team::Red).unwrap();
         room.members.get_mut(&1).unwrap().pos = Position { x: 3., y: 6. };
-        room.members.get_mut(&2).unwrap().pos = Position { x: 7., y: 6. };
+        room.members.get_mut(&2).unwrap().pos = Position { x: 10., y: 6. };
         assert!(room.snapshot(1).unwrap().detected_enemies.is_empty());
         let result = room.apply(1, 1, Input::Scan).unwrap();
         let Outcome::Echoes(hits) = result else { panic!("expected echoes") };
