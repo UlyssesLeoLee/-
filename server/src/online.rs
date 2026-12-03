@@ -116,7 +116,7 @@ impl Event {
         Self{cue:cue.into(),text:text.into(),priority}
     }
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Echo {
     pub kind: String, pub label: String, pub distance: f64,
     pub angle: f64, pub delay_ms: u32,
