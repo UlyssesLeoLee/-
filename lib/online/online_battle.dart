@@ -25,6 +25,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   bool audioError = false;
   int sequence = 0, echoEpoch = 0;
   final Map<int,DateTime> scanStarted = {};
+  final Map<String,DateTime> lastAnnouncement = {};
   Timer? moveTimer;
   String moving = '';
   Map<String,dynamic>? frame;
@@ -153,7 +154,21 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         audio.play((ev['cue']??'').toString());
         final priority=(ev['priority'] as num?)?.toInt()??2;
         if(priority<=1){
-          report((ev['text']??'').toString(),urgent:priority==0);
+          final message=(ev['text']??'').toString();
+          report(message,urgent:priority==0);
+          if(priority==1){
+            final now=DateTime.now();
+            final previous=lastAnnouncement[cue];
+            if(previous==null||now.difference(previous).inSeconds>=2){
+              lastAnnouncement[cue]=now;
+              final scan=echoEpoch;
+              Future.delayed(const Duration(milliseconds:350),(){
+                if(mounted&&scan==echoEpoch){
+                  unawaited(audio.speak(message));
+                }
+              });
+            }
+          }
         }
       case 'echoes':
         playEchoes(maps(packet['returns']),scanSeq:(packet['seq'] as num?)?.toInt());

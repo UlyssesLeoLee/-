@@ -537,9 +537,23 @@ impl Arena {
             }
         }else if let Some(u)=self.units.get_mut(&target){
             if u.hp<=0{return;}
-            u.hp=(u.hp-damage).max(0);let dead=u.hp==0;
+            let before=u.hp;
+            u.hp=(u.hp-damage).max(0);
+            let dead=u.hp==0;
+            let kind=u.kind.clone();let team=u.team.clone();
+            let lane=u.lane;let own_team=u.team_idx();
+            let warning=before==u.max_hp ||
+                (before>u.max_hp/2&&u.hp<=u.max_hp/2) ||
+                (before>u.max_hp/4&&u.hp<=u.max_hp/4);
+            if warning&&kind=="core" {
+                self.emit_team(own_team,Event::new("base_under_attack",
+                    "警告！己方基地正在受到攻击",0));
+            }else if warning&&kind.starts_with("tower") {
+                let lane_name=if lane==0{"日线"}else{"月线"};
+                self.emit_team(own_team,Event::new("lane_alert",
+                    format!("警报！己方{lane_name}防御塔受到攻击"),1));
+            }
             if dead {
-                let kind=u.kind.clone();let team=u.team.clone();
                 if let Some(killer)=source {
                     self.reward(killer,if kind=="creep"{14}else{80},
                         if kind=="creep"{25}else{90},false);
