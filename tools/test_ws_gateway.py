@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Dependency-free WebSocket handshake and real two-player room integration test."""
+from __future__ import annotations
+import argparse
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import time
+import urllib.request
+
+class Client:
+    def __init__(self, port: int):
+        self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.s.settimeout(8)
+        key = base64.b64encode(os.urandom(16)).decode()
+        request = (
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n"
+            % (port, key)
+        )
+        self.s.sendall(request.encode("ascii"))
+        self.reader = self.s.makefile("rb")
+        status = self.reader.readline().decode()
+        assert "101" in status, status
+        headers = {}
+        while True:
+            line = self.reader.readline().decode("latin-1").strip()
+            if not line:
+                break
+            k, _, v = line.partition(":")
+            headers[k.lower()] = v.strip()
+        expected = base64.b64encode(hashlib.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+        ).digest()).decode()
+        assert headers.get("sec-websocket-accept") == expected
+    def send(self, payload: dict):
+        data = json.dumps(payload, ensure_ascii=False).encode()
+        mask = os.urandom(4)
+        header = bytearray([0x81])
+        if len(data) < 126:
+            header.append(len(data) | 0x80)
+        elif len(data) <= 65535:
+            header.extend((0xFE, *struct.pack("!H", len(data))))
+        else:
+            header.append(0xFF)
+            header.extend(struct.pack("!Q", len(data)))
+        header.extend(mask)
+        self.s.sendall(bytes(header) + bytes(v ^ mask[i % 4]
+                            for i, v in enumerate(data)))
+    def recv(self):
+        first, second = self.reader.read(2)
+        opcode = first & 0x0F
+        n = second & 0x7F
+        if n == 126:
+            n = struct.unpack("!H", self.reader.read(2))[0]
+        elif n == 127:
+            n = struct.unpack("!Q", self.reader.read(8))[0]
+        if second & 0x80:
+            mask = self.reader.read(4)
+            body = bytes(x ^ mask[i % 4]
+                         for i, x in enumerate(self.reader.read(n)))
+        else:
+            body = self.reader.read(n)
+        if opcode == 8:
+            raise ConnectionError("server closed connection")
+        if opcode != 1:
+            return {}
+        return json.loads(body)
+    def until(self, typ: str, cond=lambda p: True, timeout=7):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            packet = self.recv()
+            if packet.get("type") == "error":
+                raise AssertionError("unexpected server error: " + str(packet))
+            if packet.get("type") == typ and cond(packet):
+                return packet
+        raise TimeoutError(typ)
+    def close(self):
+        try:
+            self.s.sendall(bytes([0x88, 0x80, 0, 0, 0, 0]))
+        except OSError:
+            pass
+        self.reader.close()
+        self.s.close()
+
+def main(port):
+    health = json.load(urllib.request.urlopen(
+        "http://127.0.0.1:%d/health" % port, timeout=5))
+    assert health["status"] == "ok"
+    a = Client(port)
+    b = Client(port)
+    try:
+        a.send({"type": "join", "name": "测试甲", "room": "integration-42",
+                "hero": "lyra", "resume_token": None})
+        w1 = a.until("welcome")
+        b.send({"type": "join", "name": "测试乙", "room": "integration-42",
+                "hero": "guardian", "resume_token": None})
+        w2 = b.until("welcome")
+        assert w1["team"] != w2["team"]
+        assert w1["player_id"] != w2["player_id"]
+        f = a.until("frame")
+        assert f["data"]["enemies"] == [], "live enemy positions leaked without scan"
+        a.send({"type": "ready", "seq": 1})
+        b.send({"type": "ready", "seq": 1})
+        a.until("frame", lambda p: p["data"]["phase"] == "fighting")
+        b.until("frame", lambda p: p["data"]["phase"] == "fighting")
+        a.send({"type": "scan", "seq": 2})
+        a.until("echoes")
+        # Same seq is not replayable, even though message type differs.
+        a.send({"type": "attack", "seq": 2})
+        err = None
+        for _ in range(8):
+            p = a.recv()
+            if p.get("type") == "error":
+                err = p
+                break
+        assert err and ("重复" in err["message"]), err
+        old_id = w1["player_id"]
+        token = w1["resume_token"]
+        a.close()
+        time.sleep(.4)
+        a2 = Client(port)
+        try:
+            a2.send({"type": "join", "name": "测试甲", "room": "integration-42",
+                     "hero": "lyra", "resume_token": token})
+            new = a2.until("welcome")
+            assert new["player_id"] == old_id
+            assert new["resume_token"] == token
+            a2.until("frame")
+        finally:
+            a2.close()
+        print("PASS: WebSocket handshake, teams, ready, battle, sonar, replay rejection, reconnect")
+    finally:
+        try:
+            b.close()
+        except OSError:
+            pass
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=34011)
+    args = parser.parse_args()
+    main(args.port)

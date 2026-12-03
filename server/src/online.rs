@@ -248,7 +248,7 @@ impl Arena {
             let a=self.players.values().any(|p|p.ready && p.team=="blue");
             let b=self.players.values().any(|p|p.ready && p.team=="red");
             if a && b && self.players.values().all(|p|p.ready && p.connected) {
-                self.phase=MatchPhase::Fighting;self.last_wave=self.tick;self.spawn_wave();
+                self.phase=MatchPhase::Fighting;self.tick=0;self.last_wave=0;self.spawn_wave();
                 self.broadcast(Event::new("match_start","战斗开始，协同推进两路并摧毁敌方基地",0));
             } else {self.emit_to(id,Event::new("ui_confirm","已准备，等待其余玩家",2));}
             return Ok(vec![]);
@@ -457,6 +457,10 @@ impl Arena {
         targets.first().copied()
     }
     fn hit(&mut self,target:u64,damage:i32,source:Option<u64>) {
+        let boosted = source.and_then(|id|self.players.get(&id))
+            .is_some_and(|p| self.altar_owner==Some(p.team_idx())
+                && self.tick<self.altar_buff_until);
+        let damage = if boosted {(damage*5+3)/4}else{damage};
         if let Some(p)=self.players.get_mut(&target) {
             if p.hp<=0{return;}
             p.hp=(p.hp-damage).max(0);
@@ -554,7 +558,11 @@ impl Arena {
             let target=self.find_target(unit.pos,unit.team_idx(),range);
             if let Some(enemy)=target {
                 if self.tick>=unit.next_attack {
-                    self.hit(enemy,if unit.kind=="creep"{7}else{17},None);
+                    let damage=if unit.kind=="creep"{
+                        if self.altar_owner==Some(unit.team_idx()) &&
+                           self.tick<self.altar_buff_until {9}else{7}
+                    }else{17};
+                    self.hit(enemy,damage,None);
                     if let Some(u)=self.units.get_mut(&id){
                         u.next_attack=self.tick+if u.kind=="creep"{27}else{30};
                     }
@@ -585,7 +593,7 @@ impl Arena {
                 self.broadcast(Event::new("altar_claim","红方获得祭坛增益",1));}
         }else{self.altar_progress=[0,0];}
         if self.altar_owner.is_some() && self.tick>=self.altar_buff_until{
-            self.altar_owner=None;self.broadcast(Event::new("altar_lost","祭坛增益结束",2));
+            self.altar_owner=None;self.altar_progress=[0,0];self.broadcast(Event::new("altar_lost","祭坛增益结束",2));
         }
         self.units.retain(|_,u|u.hp>0 || u.kind!="creep");
         if self.tick>20*60*12 {
@@ -605,10 +613,11 @@ impl Arena {
             if u.team==me.team||u.kind=="core"||u.kind.starts_with("tower") {return true;}
             me.pos.distance(u.pos)<=3.0&&los(me.pos,u.pos)
         }).cloned().collect();
+        let team_index=me.team_idx();
         Some(Frame{tick:self.tick,phase:self.phase.label().into(),winner:self.winner.clone(),
             me,allies,enemies,units,altar:self.altar,
             altar_team:self.altar_owner.map(|t|side(t).into()),
-            altar_progress:(self.altar_progress[me.team_idx()] as f64/100.0).min(1.0),
+            altar_progress:(self.altar_progress[team_index] as f64/100.0).min(1.0),
             elapsed_seconds:self.tick/20,players_connected:self.connected_count(),
             ready_count:self.players.values().filter(|p|p.ready).count()})
     }

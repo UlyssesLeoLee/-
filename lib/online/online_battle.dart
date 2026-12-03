@@ -98,6 +98,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           connected=true;connecting=false;
           team=(packet['team']??'').toString();
           token=(packet['resume_token']??'').toString();
+          final last=(packet['last_seq'] as num?)?.toInt()??0;
+          if(last>sequence)sequence=last;
         });
         audio.play('ui_confirm');
         report('进入房间成功，'+(team=='blue'?'蓝队':'红队')+'，请按准备',urgent:true);

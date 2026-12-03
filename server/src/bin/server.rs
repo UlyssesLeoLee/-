@@ -88,31 +88,38 @@ async fn connection(stream:WebSocket,state:ServerState){
     let arena={
         let mut rooms=state.rooms.lock().await;
         if !rooms.contains_key(&room)&&rooms.len()>=128 {
-            let _=send_json(&mut write,json!({"type":"error",
-                "message":"房间已达到开发服务器容量上限"})).await;
-            return;
+            None
+        } else {
+            Some(rooms.entry(room.clone()).or_insert_with(||RoomSlot{
+                arena:Arc::new(Mutex::new(Arena::new())),idle:0
+            }).arena.clone())
         }
-        rooms.entry(room.clone()).or_insert_with(||RoomSlot{
-            arena:Arc::new(Mutex::new(Arena::new())),idle:0
-        }).arena.clone()
     };
-    let (id,token,team,slot)={
+    let Some(arena)=arena else {
+        let _=send_json(&mut write,json!({"type":"error",
+            "message":"房间已达到开发服务器容量上限"})).await;
+        return;
+    };
+    let result={
         let mut arena=arena.lock().await;
         let incoming=resume_token.unwrap_or_default();
         let existing=arena.player_from_token(&incoming);
         let id=existing.unwrap_or_else(||state.ids.fetch_add(1,Ordering::SeqCst));
         let token=if existing.is_some() {incoming}else{Uuid::new_v4().to_string()};
-        match arena.join(id,limit_name(&name),&hero,token.clone()) {
-            Ok((team,slot))=>(id,token,team,slot),
-            Err(message)=>{
-                let _=send_json(&mut write,json!({"type":"error","message":message})).await;
-                return;
-            }
+        let result=arena.join(id,limit_name(&name),&hero,token.clone());
+        let last_seq=arena.players.get(&id).map(|p|p.seq).unwrap_or(0);
+        (id,token,result,last_seq)
+    };
+    let (id,token,join_result,last_seq)=result;
+    let (team,slot)=match join_result {
+        Ok(x)=>x,Err(message)=>{
+            let _=send_json(&mut write,json!({"type":"error","message":message})).await;
+            return;
         }
     };
     if send_json(&mut write,json!({
         "type":"welcome","player_id":id,"team":team,"slot":slot,
-        "room":room,"resume_token":token,"protocol":1,
+        "room":room,"resume_token":token,"protocol":1,"last_seq":last_seq,
         "message":"已进入共鸣战线，选择准备后等待对手"
     })).await.is_err(){arena.lock().await.leave(id);return;}
     let mut next=time::interval(Duration::from_millis(200));

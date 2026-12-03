@@ -98,6 +98,16 @@ jobs:
         run: cargo clippy --manifest-path server/Cargo.toml --all-targets -- -D warnings
       - name: Compile runnable game gateway
         run: cargo build --manifest-path server/Cargo.toml --release --bin echo-front-server
+      - name: Real two-player WebSocket integration
+        run: |
+          ECHO_PORT=34011 server/target/release/echo-front-server >/tmp/echo-front-gateway.log 2>&1 &
+          GAME_PID=$!
+          trap 'kill $GAME_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:34011/health >/dev/null; then break; fi
+            sleep 1
+          done
+          timeout 45s python3 tools/test_ws_gateway.py --port 34011
       - name: Upload Linux game gateway
         uses: actions/upload-artifact@v4
         with:
