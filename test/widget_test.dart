@@ -13,5 +13,6 @@ void main() {
     expect(find.text('声波探测'), findsOneWidget);
     expect(find.textContaining('开始训练'), findsWidgets);
     expect(find.byIcon(Icons.help_outline), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

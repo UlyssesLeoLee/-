@@ -44,6 +44,7 @@ class _BattleScreenState extends State<BattleScreen> {
   Timer? ticker;
   bool started = false, preparing = false, audioFailed = false;
   int scanEpoch = 0;
+  double lastScanTime = -999;
   String notice = '点击“开始训练”，体验双线 MOBA 与声波遮挡。';
   final List<String> history = [];
   final Set<String> knownEnemies = {};
@@ -116,6 +117,7 @@ class _BattleScreenState extends State<BattleScreen> {
     sound.cancelSpeech();
     setState(() {
       world = GameWorld();
+      lastScanTime = -999;
       knownEnemies.clear();
       seenAt.clear();
       history.clear();
@@ -148,6 +150,12 @@ class _BattleScreenState extends State<BattleScreen> {
 
   void _scan() {
     if (!started || !world.playerAlive || world.finished) return;
+    if (world.time - lastScanTime < 2.4) {
+      sound.play('cooldown');
+      _note('声波冷却中，稍后可以再次扫描。');
+      return;
+    }
+    lastScanTime = world.time;
     final echoes = world.scan();
     final current = ++scanEpoch;
     sound.cancelSpeech();
