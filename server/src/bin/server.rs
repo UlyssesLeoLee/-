@@ -160,10 +160,9 @@ async fn connection(stream:WebSocket,state:ServerState){
                     let mut a=arena.lock().await;
                     (a.frame(id),a.drain(id))
                 };
-                if let Some(frame)=frame{
-                    if send_json(&mut write,json!({"type":"frame",
+                if let Some(frame)=frame
+                    && send_json(&mut write,json!({"type":"frame",
                         "data":frame})).await.is_err(){break;}
-                }
                 let mut failure=false;
                 for event in events{
                     if send_json(&mut write,json!({"type":"event",
