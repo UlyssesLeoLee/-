@@ -7,6 +7,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 /// All sound assets are generated from tools/audio_catalog.json.
 class GameAudio {
   final _sources = <String, AudioSource>{};
+  final List<Map<String, dynamic>> cueList = [];
   final _tts = FlutterTts();
   bool ready = false, speechEnabled = false, muted = false;
   double masterVolume = .85;
@@ -18,12 +19,17 @@ class GameAudio {
     final jsonText = await rootBundle.loadString('assets/audio/manifest.json');
     final manifest = (jsonDecode(jsonText) as List<dynamic>)
         .cast<Map<String, dynamic>>();
+    cueList..clear()..addAll(manifest);
     for (final row in manifest) {
       _sources[row['id'] as String] =
           await SoLoud.instance.loadAsset(row['asset'] as String);
     }
-    await _tts.setLanguage('zh-CN');
-    await _tts.setSpeechRate(.52);
+    try {
+      await _tts.setLanguage('zh-CN');
+      await _tts.setSpeechRate(.52);
+    } catch (_) {
+      // Audio effects remain playable when OS speech voices are missing.
+    }
     ready = true;
   }
 

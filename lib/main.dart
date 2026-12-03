@@ -224,6 +224,54 @@ class _BattleScreenState extends State<BattleScreen> {
     sound.play('team_ping', gain: .3);
   }
 
+
+  void _audioLab() {
+    if (!sound.ready) {
+      _note('请先点击开始训练以加载全部51种音效。');
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context, isScrollControlled: true,
+      builder: (context) => StatefulBuilder(builder: (context, sheetSetState) =>
+        SafeArea(child: SizedBox(
+          height: MediaQuery.sizeOf(context).height * .85,
+          child: Column(children: [
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: Text('声音图鉴 · 点击任意音效试听',
+                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+            ),
+            Semantics(label: '音效总音量',
+              child: Slider(
+                value: sound.masterVolume, min: 0, max: 1,
+                onChanged: (volume) {
+                  sheetSetState(() => sound.masterVolume = volume);
+                  setState(() {});
+                },
+              )),
+            Expanded(child: ListView.builder(
+              itemCount: sound.cueList.length,
+              itemBuilder: (context, index) {
+                final cue = sound.cueList[index];
+                final id = cue['id'] as String;
+                final description = cue['description'] as String;
+                return ListTile(
+                  leading: const Icon(Icons.graphic_eq),
+                  title: Text(description),
+                  subtitle: Text(id),
+                  trailing: const Icon(Icons.play_arrow),
+                  onTap: () => sound.play(id),
+                );
+              },
+            )),
+            TextButton(onPressed: () => Navigator.pop(context),
+                child: const Text('关闭声音图鉴')),
+          ]),
+        )),
+      ),
+    );
+  }
+
   void _help() {
     showDialog<void>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('共鸣战线 · 无障碍说明'),
@@ -371,6 +419,8 @@ class _BattleScreenState extends State<BattleScreen> {
               }),
               icon: Icon(sound.speechEnabled ? Icons.record_voice_over :
                   Icons.voice_over_off)),
+            IconButton(tooltip: '声音图鉴', onPressed: _audioLab,
+                icon: const Icon(Icons.library_music)),
             IconButton(tooltip: '帮助', onPressed: _help,
                 icon: const Icon(Icons.help_outline)),
             TextButton(onPressed: _reset, child: const Text('重置')),
