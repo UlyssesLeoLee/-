@@ -158,8 +158,14 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       case 'echoes':
         playEchoes(maps(packet['returns']),scanSeq:(packet['seq'] as num?)?.toInt());
       case 'error':
-        audio.play('blocked');
-        report((packet['message']??'未知服务器错误').toString());
+        final error=(packet['message']??'未知服务器错误').toString();
+        audio.play(error.contains('冷却')?'cooldown':'blocked');
+        if(error.contains('障碍')||error.contains('无效玩家')||
+           error.contains('房间')||error.contains('无法')) {
+          HapticFeedback.mediumImpact();
+          report(error,urgent:true);
+        }else{report(error);}
+
     }
   }
   void playEchoes(List<Map<String,dynamic>> echoes,{int? scanSeq}){
@@ -218,6 +224,40 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       '名，队友'+maps(frame?['allies']).length.toString()+'名。祭坛进度'+
       ((((frame?['altar_progress'] as num?)?.toDouble()??0)*100).round()).toString()+'%。',
       urgent:true);
+  }
+  /// Uses only the already-filtered server frame: no hidden positions.
+  void spatialReport(){
+    final me=map(frame?['me']);final p=map(me?['pos']);
+    if(me==null||p==null){report('战场信息未就绪',urgent:true);return;}
+    final x=(p['x'] as num?)?.toDouble()??0;
+    final y=(p['y'] as num?)?.toDouble()??0;
+    final heading=(me['facing'] as num?)?.toDouble()??0;
+    final terms=<String>[];
+    void describe(String name,Map<String,dynamic>? place,{String? freshness}){
+      if(place==null)return;
+      final dx=((place['x'] as num?)?.toDouble()??0)-x;
+      final dy=((place['y'] as num?)?.toDouble()??0)-y;
+      final distance=math.sqrt(dx*dx+dy*dy);
+      final relative=math.atan2(math.sin(math.atan2(dy,dx)-heading),
+                               math.cos(math.atan2(dy,dx)-heading));
+      final direction=relative.abs()>2.6?'身后':
+        relative< -0.45?'左前方':relative>0.45?'右前方':'正前方';
+      terms.add(name+'，'+direction+'，'+distance.toStringAsFixed(1)+'米'+
+        (freshness==null?'':'，'+freshness));
+    }
+    describe('回声祭坛',map(frame?['altar']));
+    for(final ally in maps(frame?['allies']).take(2)){
+      describe('队友'+(ally['name']??'').toString(),map(ally['pos']));
+    }
+    final now=(frame?['tick'] as num?)?.toInt()??0;
+    for(final foe in maps(frame?['enemies']).take(3)){
+      final t=(foe['seen_at'] as num?)?.toInt()??0;
+      final age=(math.max(0,now-t)/20).toStringAsFixed(1);
+      describe('已侦察敌人'+(foe['name']??'').toString(),map(foe['pos']),
+        freshness:age+'秒前的最后位置，不代表当前位置');
+    }
+    report(terms.isEmpty?'附近没有可识别的导航目标，请先扫描':
+      terms.join('；'),urgent:true);
   }
   Widget action(String label,VoidCallback onClick,{String? hint,bool prominent=false}){
     final child=prominent
@@ -292,6 +332,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           SizedBox(width:205,child:SingleChildScrollView(child:Column(
             crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             action('战况 I',statusReport),
+            action('方位导航 N',spatialReport),
             action('购买 B',()=>send('buy')),
             action('团队信号',()=>send('ping')),
             action(moving=='前进'?'停止前进 W':'前进 W',()=>toggleMovement('前进',1,0)),
@@ -332,6 +373,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
             action('技能一',()=>send('skill',{'slot':1})),
             action('技能二',()=>send('skill',{'slot':2})),
             action('终极技',()=>send('skill',{'slot':3})),
+            action('方位导航',spatialReport),
             action('装备购买',()=>send('buy')),
           ])),
         ]),
@@ -355,6 +397,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     else if(k==LogicalKeyboardKey.keyL)send('skill',{'slot':2});
     else if(k==LogicalKeyboardKey.keyO)send('skill',{'slot':3});
     else if(k==LogicalKeyboardKey.keyI)statusReport();
+    else if(k==LogicalKeyboardKey.keyN)spatialReport();
     else if(k==LogicalKeyboardKey.keyB)send('buy');
     else if(k==LogicalKeyboardKey.escape)stopMovement(announce:true);
     else return KeyEventResult.ignored;
@@ -418,7 +461,11 @@ class OnlineArenaPainter extends CustomPainter {
         paintUnit(canvas,obj,const Color(0xFF5FC7FF),radius:.37);
       }
       for(final obj in objects(frame?['enemies'])){
-        paintUnit(canvas,obj,const Color(0xFFF79A86),radius:.37,enemy:true);
+        final observed=(obj['seen_at'] as num?)?.toInt()??0;
+        final now=(frame?['tick'] as num?)?.toInt()??0;
+        paintUnit(canvas,obj,now-observed>12?
+          const Color(0xFF777F89):const Color(0xFFF79A86),
+          radius:.37,enemy:true);
       }
       paintUnit(canvas,me,Colors.white,radius:.47);
       final pos=mapped(me['pos']);
