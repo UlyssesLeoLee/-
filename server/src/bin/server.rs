@@ -143,11 +143,12 @@ async fn connection(stream:WebSocket,state:ServerState){
                         "message":"本连接已经加入房间，不可重复 join"})).await.is_err(){break;}
                     continue;
                 };
+                let is_scan=matches!(cmd,Command::Scan);
                 let result={arena.lock().await.command(id,seq,cmd)};
                 match result{
                     Ok(echoes)=>{
-                        if !echoes.is_empty()&&send_json(&mut write,
-                            json!({"type":"echoes","returns":echoes})).await.is_err(){break;}
+                        if is_scan&&send_json(&mut write,
+                            json!({"type":"echoes","seq":seq,"returns":echoes})).await.is_err(){break;}
                     }
                     Err(err)=>{
                         if send_json(&mut write,json!({"type":"error",

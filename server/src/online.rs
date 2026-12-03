@@ -121,7 +121,7 @@ impl Event {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Echo {
     pub kind: String, pub label: String, pub distance: f64,
-    pub angle: f64, pub delay_ms: u32,
+    pub angle: f64, pub delay_ms: u32, pub target_id: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct LastSeen {
@@ -388,9 +388,8 @@ impl Arena {
         }
         for (_, (d,a)) in wall_bins {
             echoes.push(Echo{kind:"wall".into(),label:"石墙".into(),distance:d,
-                angle:a,delay_ms:(62.0*d).round() as u32});
+                angle:a,delay_ms:(62.0*d).round() as u32,target_id:None});
         }
-        let mut seen=Vec::<(u64,LastSeen)>::new();
         for p in self.players.values() {
             if p.id==id || !p.alive(){continue;}
             let d=me.pos.distance(p.pos);
@@ -400,12 +399,8 @@ impl Arena {
                 kind:if p.team==me.team{"ally"}else{"enemy"}.into(),
                 label:if p.team==me.team{"友方英雄"}else{"敌方英雄"}.into(),
                 distance:d,angle:a,delay_ms:(62.0*d).round() as u32,
+                target_id:Some(p.id),
             });
-            if p.team!=me.team {
-                seen.push((p.id,LastSeen{id:p.id,name:p.name.clone(),hero:p.hero.clone(),
-                    team:p.team.clone(),pos:p.pos,hp:p.hp,max_hp:p.max_hp,
-                    expires_at:self.tick+70}));
-            }
         }
         for u in self.units.values().filter(|u|u.hp>0) {
             let d=me.pos.distance(u.pos);
@@ -414,20 +409,44 @@ impl Arena {
             let kind=match u.kind.as_str(){"creep"=>"creep","core"=>"core",_=>"tower"};
             echoes.push(Echo{kind:kind.into(),label:match kind{
                 "creep"=>"兵线","core"=>"基地",_=>"防御塔"}.into(),
-                distance:d,angle:a,delay_ms:(62.0*d).round() as u32});
+                distance:d,angle:a,delay_ms:(62.0*d).round() as u32,
+                target_id:Some(u.id)});
         }
         let d=me.pos.distance(self.altar);
         let a=angle((self.altar.y-me.pos.y).atan2(self.altar.x-me.pos.x)-me.facing);
         if d<9.0&&a.abs()<=PI/3.0&&los(me.pos,self.altar) {
             echoes.push(Echo{kind:"altar".into(),label:"回声祭坛".into(),
-                distance:d,angle:a,delay_ms:(62.0*d).round() as u32});
+                distance:d,angle:a,delay_ms:(62.0*d).round() as u32,
+                target_id:None});
         }
-        for (target,last) in seen {
-            self.known.insert((id,target),(self.tick+70,last));
+        // Reserve limited sound channels for actual enemies before ambience.
+        echoes.sort_by(|a,b|{
+            let priority=|e:&Echo|match e.kind.as_str(){
+                "enemy"=>0,"ally"=>1,"tower"|"core"=>2,
+                "creep"=>3,"altar"=>4,_=>5
+            };
+            priority(a).cmp(&priority(b)).then(a.delay_ms.cmp(&b.delay_ms))
+        });
+        echoes.truncate(12);
+        // Visibility is granted only for echoes actually delivered to the listener.
+        for echo in &echoes {
+            if let Some(target)=echo.target_id {
+                if let Some(p)=self.players.get(&target){
+                    if p.team!=me.team{
+                        self.known.insert((id,target),(self.tick+70,LastSeen{
+                            id:target,name:p.name.clone(),hero:p.hero.clone(),
+                            team:p.team.clone(),pos:p.pos,hp:p.hp,max_hp:p.max_hp,
+                            seen_at:self.tick,expires_at:self.tick+70,
+                        }));
+                    }
+                }else if let Some(u)=self.units.get(&target){
+                    if u.team!=me.team {
+                        self.known_units.insert((id,target),self.tick+70);
+                    }
+                }
+            }
         }
         echoes.sort_by_key(|e|e.delay_ms);
-        // Cap acoustic event count to prevent auditory overload.
-        echoes.truncate(12);
         Ok(echoes)
     }
     fn vulnerable_core(&self,team:usize)->bool {
