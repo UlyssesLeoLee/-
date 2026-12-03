@@ -1,7 +1,7 @@
 //! Authoritative, deterministic fixed-tick arena used by the WebSocket gateway.
 //! No client receives unseen enemy coordinates. Guest rooms are development only.
 use serde::Serialize;
-use std::{collections::{BTreeMap, VecDeque}, f64::consts::PI};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, f64::consts::PI};
 
 pub const TICKS_PER_SECOND: u64 = 20;
 const MAP_W: f64 = 20.0;
@@ -172,6 +172,7 @@ pub struct Arena {
     pub events:BTreeMap<u64,VecDeque<Event>>,
     pub known:BTreeMap<(u64,u64),(u64,LastSeen)>,
     pub known_units:BTreeMap<(u64,u64),u64>,
+    contacts:BTreeSet<(u64,u64)>,
     next_unit:u64, last_wave:u64,
     altar:Point, altar_progress:[u64;2], altar_owner:Option<usize>,
     altar_buff_until:u64,
@@ -182,7 +183,8 @@ impl Arena {
         let mut a=Self {
             tick:0,phase:MatchPhase::Waiting,winner:None,players:BTreeMap::new(),
             units:BTreeMap::new(),events:BTreeMap::new(),known:BTreeMap::new(),
-            next_unit:10000,last_wave:0,known_units:BTreeMap::new(),altar:Point{x:10.0,y:6.0},
+            next_unit:10000,last_wave:0,known_units:BTreeMap::new(),
+            contacts:BTreeSet::new(),altar:Point{x:10.0,y:6.0},
             altar_progress:[0,0],altar_owner:None,altar_buff_until:0,
         };
         for t in 0..2 {
@@ -627,6 +629,38 @@ impl Arena {
         }
         self.known.retain(|_,(expiry,_)|*expiry>=self.tick);
         self.known_units.retain(|_,expiry|*expiry>=self.tick);
+        // Passive physical contact within 1m is an audible, LOS-filtered cue.
+        // This never reveals targets behind obstacles or outside close range.
+        let heroes:Vec<Player>=self.players.values().filter(|p|p.alive()).cloned().collect();
+        let mut new_contacts=BTreeSet::new();
+        let mut cues=Vec::<(u64,String)>::new();
+        for observer in &heroes {
+            for foe in &heroes {
+                if observer.team==foe.team ||
+                    observer.pos.distance(foe.pos)>1.0 ||
+                    !los(observer.pos,foe.pos){continue;}
+                new_contacts.insert((observer.id,foe.id));
+                let expire=self.known.get(&(observer.id,foe.id))
+                    .map(|(ttl,_)|*ttl).unwrap_or(0).max(self.tick+20);
+                self.known.insert((observer.id,foe.id),(expire,LastSeen{
+                    id:foe.id,name:foe.name.clone(),hero:foe.hero.clone(),
+                    team:foe.team.clone(),pos:foe.pos,hp:foe.hp,max_hp:foe.max_hp,
+                    seen_at:self.tick,expires_at:expire,
+                }));
+                if !self.contacts.contains(&(observer.id,foe.id)){
+                    let bearing=angle((foe.pos.y-observer.pos.y)
+                        .atan2(foe.pos.x-observer.pos.x)-observer.facing);
+                    let direction=if bearing.abs()>2.6{"身后"}
+                        else if bearing< -0.45{"左侧"}
+                        else if bearing>0.45{"右侧"}else{"前方"};
+                    cues.push((observer.id,format!("敌方英雄接近{direction}，距离不足一米")));
+                }
+            }
+        }
+        self.contacts=new_contacts;
+        for (id,message) in cues {
+            self.emit_to(id,Event::new("recon_contact",message,1));
+        }
         // Autonomous creeps and towers: deterministic, with line-of-sight attacks.
         let unit_ids:Vec<u64>=self.units.keys().copied().collect();
         for id in unit_ids {
@@ -839,5 +873,18 @@ mod tests {
             assert!(returns.iter().any(|e|e.target_id==Some(enemy.id)));
         }
         assert!(returns.len()<=12);
+    }
+    #[test]
+    fn passive_contact_is_audible_and_loses_memory_after_exit(){
+        let mut a=two();
+        a.drain(1);a.drain(2);
+        a.players.get_mut(&1).unwrap().pos=Point{x:12.0,y:9.0};
+        a.players.get_mut(&2).unwrap().pos=Point{x:12.7,y:9.0};
+        a.step();
+        assert!(a.drain(1).iter().any(|e|e.cue=="recon_contact"));
+        assert_eq!(a.frame(1).unwrap().enemies.len(),1);
+        a.players.get_mut(&2).unwrap().pos=Point{x:16.0,y:9.0};
+        for _ in 0..25{a.step();}
+        assert!(a.frame(1).unwrap().enemies.is_empty());
     }
 }
