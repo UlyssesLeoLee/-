@@ -153,7 +153,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         }
       case 'event':
         final ev=map(packet['data']);if(ev==null)return;
-        audio.play((ev['cue']??'').toString());
+        final cue=(ev['cue']??'').toString();
+        audio.play(cue);
         final priority=(ev['priority'] as num?)?.toInt()??2;
         if(priority<=1){
           final message=(ev['text']??'').toString();
