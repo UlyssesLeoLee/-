@@ -1,3 +1,4 @@
+pub mod online;
 #![forbid(unsafe_code)]
 //! Authoritative 3v3 match-core prototype.
 //! Network gateways must never send undiscovered enemy coordinates to clients.
