@@ -250,6 +250,65 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       urgent:true);
   }
   /// Uses only the already-filtered server frame: no hidden positions.
+  Future<void> openAudioLab() async {
+    stopMovement();
+    try {if(!audio.ready)await audio.initialize();}
+    catch(_){report('声音引擎未初始化，无法打开声音图鉴',urgent:true);return;}
+    if(!mounted)return;
+    showModalBottomSheet<void>(
+      context:context,isScrollControlled:true,
+      builder:(context)=>StatefulBuilder(
+        builder:(ctx,update)=>SafeArea(child:SizedBox(
+          height:MediaQuery.sizeOf(ctx).height*.82,
+          child:Column(children:[
+            const Padding(padding:EdgeInsets.all(12),
+              child:Text('声音与无障碍偏好',style:TextStyle(
+                fontSize:18,fontWeight:FontWeight.bold))),
+            const Text('战斗音效音量'),
+            Semantics(label:'战斗音效音量',
+              child:Slider(value:audio.masterVolume,min:0.1,max:1,
+                divisions:9,onChanged:(v){
+                  update(()=>audio.masterVolume=v);
+                  if(mounted)setState((){});
+                })),
+            const Text('游戏播报速度'),
+            Semantics(label:'游戏语音播报速度',
+              child:Slider(value:audio.speechRate,min:.25,max:.75,
+                divisions:10,onChanged:(v){
+                  update(()=>audio.speechRate=v);
+                  unawaited(audio.changeSpeechRate(v));
+                })),
+            SwitchListTile(
+              value:audio.speechEnabled,
+              title:const Text('启用游戏语音提示'),
+              subtitle:const Text('系统 TalkBack 或 VoiceOver 可以同时使用'),
+              onChanged:(v){
+                update(()=>audio.speechEnabled=v);
+                if(mounted)setState((){});
+              },
+            ),
+            const Padding(padding:EdgeInsets.all(8),
+              child:Text('声音图鉴：按名称逐个试听所有原创声纹')),
+            Expanded(child:ListView.builder(
+              itemCount:audio.cueList.length,
+              itemBuilder:(ctx,index){
+                final entry=audio.cueList[index];
+                final id=(entry['id']??'').toString();
+                return ListTile(
+                  title:Text((entry['description']??id).toString()),
+                  subtitle:Text(id),
+                  trailing:const Icon(Icons.play_arrow),
+                  onTap:()=>audio.play(id),
+                );
+              },
+            )),
+            TextButton(onPressed:()=>Navigator.pop(ctx),
+              child:const Text('关闭音频设置')),
+          ]),
+        )),
+      ),
+    );
+  }
   void spatialReport(){
     final me=map(frame?['me']);final p=map(me?['pos']);
     if(me==null||p==null){report('战场信息未就绪',urgent:true);return;}
@@ -344,6 +403,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         label:const Text('快速匹配 3v3（凑齐六人再开始）')),
       TextButton.icon(onPressed:guide,icon:const Icon(Icons.hearing),
         label:const Text('新手语音引导（共五课）')),
+      TextButton.icon(onPressed:openAudioLab,icon:const Icon(Icons.tune),
+        label:const Text('音频设置与声音图鉴')),
       Semantics(liveRegion:true,child:Text(notice)),
       if(audioError)const Text('警告：音频未正常加载，不适合进行听觉无障碍验收。',
           style:TextStyle(color:Colors.amber)),
@@ -360,6 +421,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         icon:const Icon(Icons.record_voice_over)),
       IconButton(tooltip:'下一条新手语音引导',onPressed:guide,
         icon:const Icon(Icons.help_outline)),
+      IconButton(tooltip:'音频设置与声音图鉴',
+        onPressed:openAudioLab,icon:const Icon(Icons.tune)),
       IconButton(tooltip:audio.speechEnabled?'关闭语音':'开启语音',
         onPressed:()=>setState(()=>audio.speechEnabled=!audio.speechEnabled),
         icon:Icon(audio.speechEnabled?Icons.voice_over_off:Icons.spatial_audio)),

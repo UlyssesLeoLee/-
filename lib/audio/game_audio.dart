@@ -15,7 +15,7 @@ class GameAudio {
   final List<Map<String, dynamic>> cueList = [];
   final _tts = FlutterTts();
   bool ready = false, speechEnabled = true, muted = false;
-  double masterVolume = .85;
+  double masterVolume = .85, speechRate = .52;
   int _speechSequence = 0;
 
   static Future<void> _loadShared() async {
@@ -54,7 +54,7 @@ class GameAudio {
     cueList..clear()..addAll(_catalog);
     try {
       await _tts.setLanguage('zh-CN');
-      await _tts.setSpeechRate(.52);
+      await _tts.setSpeechRate(speechRate);
     } catch (_) {
       // Sounds still work if the device has no Chinese TTS voice installed.
     }
@@ -90,6 +90,11 @@ class GameAudio {
     unawaited(_tts.stop());
   }
 
+  Future<void> changeSpeechRate(double value) async {
+    speechRate=value.clamp(.25,.75).toDouble();
+    try{await _tts.setSpeechRate(speechRate);}
+    catch(_){/* OS voice not available; native accessibility still works. */}
+  }
   Future<void> dispose() async {
     cancelSpeech();
     if (!ready) return;
