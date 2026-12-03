@@ -48,20 +48,22 @@ jobs:
         run: flutter pub get
       - name: Static analysis
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
-      - name: Build installable Android debug APK
-        run: flutter build apk --debug
-      - name: Build web demo
+      - name: Build web demo first
         run: flutter build web --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: echo-front-android-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - name: Upload browser demo immediately
+        uses: actions/upload-artifact@v4
         with:
           name: echo-front-web
           path: build/web/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Build installable Android debug APK
+        run: flutter build apk --debug
+      - name: Upload Android debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-front-android-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 30
       - name: Deterministic game-engine checks (bounded)
