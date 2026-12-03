@@ -265,8 +265,8 @@ impl Arena {
                 if self.tick<me.next_move {return Err(RuleError::RateLimited);}
                 let direction=me.facing;
                 let pos=Point{
-                    x:me.pos.x + (forward*direction.cos()-strafe*direction.sin())*.65,
-                    y:me.pos.y + (forward*direction.sin()+strafe*direction.cos())*.65,
+                    x:me.pos.x + (forward*direction.cos()-strafe*direction.sin())*0.65,
+                    y:me.pos.y + (forward*direction.sin()+strafe*direction.cos())*0.65,
                 };
                 if !free(pos) || !los(me.pos,pos) {return Err(RuleError::Blocked);}
                 let p=self.players.get_mut(&id).expect("validated");p.pos=pos;p.next_move=self.tick+2;
