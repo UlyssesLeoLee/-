@@ -573,9 +573,7 @@ impl Arena {
                 let next=if (unit.pos.x-end).abs()<0.45 {
                     unit.pos.toward(Point{x:end,y:6.0},0.05)
                 } else { Point{x:unit.pos.x+dir*0.05,y:unit.pos.y} };
-                if free(next) {
-                    if let Some(u)=self.units.get_mut(&id){u.pos=next;}
-                }
+                if free(next) && let Some(u)=self.units.get_mut(&id){u.pos=next;}
             }
         }
         // Central altar capture.
