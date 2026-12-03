@@ -52,11 +52,11 @@ void main() {
     final world = GameWorld();
     world.player.pos = const V2(12, 9);
     world.rival.pos = const V2(14, 9);
-    final first = world.cast(1);
+    final first = world.cast(1,known:{world.rival.id});
     expect(first.succeeded, true);
-    expect(world.cast(1).succeeded, false);
+    expect(world.cast(1,known:{world.rival.id}).succeeded, false);
     for (var i = 0; i < 50; i++) { world.tick(.1); }
-    expect(world.cast(1).succeeded, true);
+    expect(world.cast(1,known:{world.rival.id}).succeeded, true);
   });
 
   test('wave and lanes spawn deterministically', () {
@@ -96,4 +96,30 @@ void main() {
     for (var i = 0; i < 25; i++) { world.tick(.1); }
     expect(world.player.hp, greaterThan(0));
   });
+  test('offline attack and arrow cannot be used as free enemy radar',(){
+    final world=GameWorld();
+    world.player.pos=const V2(12,9);
+    world.rival.pos=const V2(14,9);
+    final hp=world.rival.hp;
+    final noRadar=world.attack();
+    expect(noRadar.succeeded,false);
+    expect(world.rival.hp,hp);
+    expect(world.attack().succeeded,false);
+    final blindArrow=world.cast(1);
+    expect(blindArrow.succeeded,false);
+    expect(world.cast(1,known:{world.rival.id}).succeeded,false);
+    for(var i=0;i<55;i++){world.tick(.1);}
+    expect(world.attack(known:{world.rival.id}).succeeded,true);
+    expect(world.rival.hp,lessThan(hp));
+  });
+
+  test('offline selected targets need matching acoustic disclosure',(){
+    final world=GameWorld();
+    world.player.pos=const V2(12,9);
+    world.rival.pos=const V2(14,9);
+    expect(world.attack(known:{},targetId:world.rival.id).succeeded,false);
+    for(var i=0;i<9;i++){world.tick(.1);}
+    expect(world.attack(known:{world.rival.id},targetId:world.rival.id).succeeded,true);
+  });
+
 }

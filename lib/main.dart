@@ -51,6 +51,8 @@ class _BattleScreenState extends State<BattleScreen> {
   String notice = '点击“开始训练”，体验双线 MOBA 与声波遮挡。';
   final List<String> history = [];
   final Set<String> knownEnemies = {};
+  final List<String> selectableTargets=[];
+  int selectedTarget=-1;
   final Map<String, double> seenAt = {};
 
   @override
@@ -63,6 +65,8 @@ class _BattleScreenState extends State<BattleScreen> {
           (e) => world.time - e.value > 3.5).map((e) => e.key).toList();
       for (final key in expired) {
         knownEnemies.remove(key);
+        selectableTargets.remove(key);
+        if(selectedTarget>=selectableTargets.length)selectedTarget=-1;
         seenAt.remove(key);
       }
       final events = world.drainEvents();
@@ -128,6 +132,7 @@ class _BattleScreenState extends State<BattleScreen> {
       missions=TrainingMissions();
       lastScanTime = -999;
       knownEnemies.clear();
+      selectableTargets.clear();selectedTarget=-1;
       seenAt.clear();
       history.clear();
       started = false;
@@ -171,10 +176,15 @@ class _BattleScreenState extends State<BattleScreen> {
     sound.cancelSpeech();
     sound.play('pulse');
     HapticFeedback.lightImpact();
+    selectableTargets.clear();selectedTarget=-1;
     for (final hit in echoes) {
       if (hit.kind != 'wall') {
         knownEnemies.add(hit.id);
         seenAt[hit.id] = world.time;
+        if(world.actors.any((a)=>a.id==hit.id&&
+            a.side==Side.red&&a.alive)){
+          selectableTargets.add(hit.id);
+        }
       }
       Future.delayed(Duration(milliseconds: hit.delayMs), () {
         if (!mounted || current != scanEpoch || !started) return;
@@ -196,9 +206,31 @@ class _BattleScreenState extends State<BattleScreen> {
     setState(() {});
   }
 
+  void _focusTarget(){
+    selectableTargets.removeWhere((id)=>!knownEnemies.contains(id)||
+        !world.actors.any((a)=>a.id==id&&a.alive));
+    if(selectableTargets.isEmpty){
+      _note('还没有可锁定的敌方目标，请主动声波探测。',speech:true);
+      return;
+    }
+    selectedTarget=(selectedTarget+1)%selectableTargets.length;
+    final id=selectableTargets[selectedTarget];
+    final actor=world.actors.firstWhere((a)=>a.id==id);
+    final delta=actor.pos-world.player.pos;
+    final heading=math.atan2(delta.y,delta.x)-world.heading;
+    final relative=math.atan2(math.sin(heading),math.cos(heading));
+    final direction=relative< -math.pi/6?'左前方':
+      relative>math.pi/6?'右前方':'正前方';
+    sound.play('focus');
+    _note('已锁定'+actor.label+'，'+direction+'，距离'+
+        delta.length.toStringAsFixed(1)+'米。',speech:true);
+  }
+  String? get _activeTarget=>selectedTarget>=0&&
+    selectedTarget<selectableTargets.length?
+    selectableTargets[selectedTarget]:null;
   void _attack() {
     if (!started || world.finished) return;
-    final result = world.attack();
+    final result = world.attack(known:knownEnemies,targetId:_activeTarget);
     for (final event in result.events) { _event(event); }
     for (final event in world.drainEvents()) { _event(event); }
     _note(result.reason);
@@ -209,7 +241,8 @@ class _BattleScreenState extends State<BattleScreen> {
 
   void _skill(int slot) {
     if (!started || world.finished) return;
-    final result = world.cast(slot);
+    final result = world.cast(slot,known:knownEnemies,
+        targetId:slot==1?_activeTarget:null);
     for (final event in result.events) { _event(event); }
     for (final event in world.drainEvents()) { _event(event); }
     _note(result.reason);
@@ -331,6 +364,7 @@ class _BattleScreenState extends State<BattleScreen> {
     else if (key == LogicalKeyboardKey.keyQ) _turn(-1);
     else if (key == LogicalKeyboardKey.keyE) _turn(1);
     else if (key == LogicalKeyboardKey.space) _scan();
+    else if (key == LogicalKeyboardKey.keyF) _focusTarget();
     else if (key == LogicalKeyboardKey.keyJ) _attack();
     else if (key == LogicalKeyboardKey.keyK) _skill(1);
     else if (key == LogicalKeyboardKey.keyL) _skill(2);
@@ -382,6 +416,7 @@ class _BattleScreenState extends State<BattleScreen> {
       const SizedBox(height: 8),
       _button('声波探测', Icons.radar, _scan,
           hint: '主动扫描120度扇形，遇墙壁将阻断后方回声', primary: true),
+      _button('切换声波目标 F', Icons.center_focus_strong, _focusTarget),
       _button('普通攻击 J', Icons.my_location, _attack),
       _button('音矢 K', Icons.bolt, () => _skill(1),
           hint: '远程精准攻击，4秒冷却'),
