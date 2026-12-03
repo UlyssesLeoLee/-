@@ -13,7 +13,8 @@ void main(){
     expect(m.onEvent('altar_claim'),false);
     expect(m.onSuccessfulAttack(),true);
     expect(m.onEvent('altar_claim'),true);
-    expect(m.onEvent('tower_down'),true);
+    expect(m.onEvent('tower_down',message:'我方防御塔被摧毁'),false);
+    expect(m.onEvent('tower_down',message:'敌方防御塔被摧毁'),true);
     expect(m.onEvent('victory'),true);
     expect(m.completed,true);
   });

@@ -85,7 +85,7 @@ class _BattleScreenState extends State<BattleScreen> {
   }
   void _event(GameEvent event) {
     sound.play(event.cue);
-    if(missions.onEvent(event.cue))_missionCompletedStage();
+    if(missions.onEvent(event.cue,message:event.message))_missionCompletedStage();
     if (event.priority <= 1) {
       _note(event.message, speech: event.priority == 0);
       if (event.priority == 0) HapticFeedback.heavyImpact();
@@ -225,6 +225,11 @@ class _BattleScreenState extends State<BattleScreen> {
       sound.play('ui_cancel');
       return;
     }
+    if (world.attackBonus >= 18) {
+      _note('战弦强化已达到三次购买上限，继续推进兵线。',speech:true);
+      sound.play('ui_cancel');
+      return;
+    }
     if (world.gold < 60) {
       _note('金币不足，购买战弦强化需要60金币。');
       sound.play('ui_cancel');
@@ -307,7 +312,7 @@ class _BattleScreenState extends State<BattleScreen> {
         '技能二：谐振护盾，恢复35生命，10秒冷却。\n'
         '技能三：回声风暴，范围伤害，18秒冷却。\n\n'
         '祭坛：中央区域持续站立5秒可获得40秒兵线强化；敌方英雄附近会阻止占领。\n\n'
-        '装备：回基地并积累60金币，可购买一次战弦强化，提升普攻伤害。\n\n'
+        '装备：回基地并积累60金币，可购买战弦强化，每次加6伤害，最多购买三次。\n\n'
         '键盘：W/S前后，A/D平移，Q/E旋转，空格扫描，J普通攻击，K/L/O三个技能，I战况，B装备。\n\n'
         '读屏：使用系统标准焦点导航和双击激活按钮；不要关闭TalkBack/VoiceOver。'
       )),

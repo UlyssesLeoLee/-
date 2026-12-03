@@ -15,9 +15,9 @@ class TrainingMissions {
   bool onScan(bool hasEcho)=>index==0&&hasEcho?advance():false;
   bool onMove()=>index==1&&++moves>=4?advance():false;
   bool onSuccessfulAttack()=>index==2?advance():false;
-  bool onEvent(String cue){
+  bool onEvent(String cue,{String message=''}){
     if(index==3&&cue=='altar_claim')return advance();
-    if(index==4&&cue=='tower_down')return advance();
+    if(index==4&&cue=='tower_down'&&message.contains('敌方'))return advance();
     if(index==5&&cue=='victory')return advance();
     return false;
   }
