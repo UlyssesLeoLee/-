@@ -1,0 +1,461 @@
+[
+  {
+    "id": "pulse",
+    "style": "sonar",
+    "hz": 560,
+    "seconds": 0.32,
+    "description": "扫描发射",
+    "bus": "echo",
+    "priority": 2
+  },
+  {
+    "id": "wall",
+    "style": "metal",
+    "hz": 280,
+    "seconds": 0.57,
+    "description": "墙面回声",
+    "bus": "echo",
+    "priority": 2
+  },
+  {
+    "id": "creep",
+    "style": "pulse",
+    "hz": 720,
+    "seconds": 0.23,
+    "description": "小兵回声",
+    "bus": "echo",
+    "priority": 2
+  },
+  {
+    "id": "enemy",
+    "style": "sweep",
+    "hz": 390,
+    "seconds": 0.47,
+    "description": "敌人回声",
+    "bus": "echo",
+    "priority": 1
+  },
+  {
+    "id": "ally",
+    "style": "chord",
+    "hz": 490,
+    "seconds": 0.38,
+    "description": "友军回声",
+    "bus": "echo",
+    "priority": 2
+  },
+  {
+    "id": "tower",
+    "style": "metal",
+    "hz": 185,
+    "seconds": 0.67,
+    "description": "防御塔回声",
+    "bus": "echo",
+    "priority": 2
+  },
+  {
+    "id": "core",
+    "style": "chord",
+    "hz": 205,
+    "seconds": 0.86,
+    "description": "基地回声",
+    "bus": "echo",
+    "priority": 2
+  },
+  {
+    "id": "altar",
+    "style": "chord",
+    "hz": 610,
+    "seconds": 0.76,
+    "description": "祭坛回声",
+    "bus": "echo",
+    "priority": 2
+  },
+  {
+    "id": "scan_empty",
+    "style": "tone",
+    "hz": 690,
+    "seconds": 0.25,
+    "description": "未发现目标",
+    "bus": "echo",
+    "priority": 2
+  },
+  {
+    "id": "blocked",
+    "style": "percussion",
+    "hz": 125,
+    "seconds": 0.3,
+    "description": "碰壁",
+    "bus": "sfx",
+    "priority": 1
+  },
+  {
+    "id": "step",
+    "style": "percussion",
+    "hz": 180,
+    "seconds": 0.09,
+    "description": "行走",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "turn",
+    "style": "tone",
+    "hz": 430,
+    "seconds": 0.1,
+    "description": "转向",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "attack",
+    "style": "sweep",
+    "hz": 870,
+    "seconds": 0.22,
+    "description": "普通攻击",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "hit",
+    "style": "percussion",
+    "hz": 230,
+    "seconds": 0.26,
+    "description": "命中",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "miss",
+    "style": "noise",
+    "hz": 1100,
+    "seconds": 0.16,
+    "description": "攻击落空",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "skill_arrow",
+    "style": "sweep",
+    "hz": 1350,
+    "seconds": 0.47,
+    "description": "穿透音矢",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "skill_shield",
+    "style": "chord",
+    "hz": 420,
+    "seconds": 0.68,
+    "description": "谐振护盾",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "skill_storm",
+    "style": "noise",
+    "hz": 500,
+    "seconds": 1.14,
+    "description": "回声风暴",
+    "bus": "sfx",
+    "priority": 1
+  },
+  {
+    "id": "cooldown",
+    "style": "tone",
+    "hz": 215,
+    "seconds": 0.21,
+    "description": "技能冷却中",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "wave",
+    "style": "pulse",
+    "hz": 420,
+    "seconds": 0.64,
+    "description": "兵线到来",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "tower_fire",
+    "style": "metal",
+    "hz": 315,
+    "seconds": 0.3,
+    "description": "防御塔攻击",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "tower_down",
+    "style": "metal",
+    "hz": 140,
+    "seconds": 1.34,
+    "description": "防御塔倒塌",
+    "bus": "sfx",
+    "priority": 1
+  },
+  {
+    "id": "altar_claim",
+    "style": "chord",
+    "hz": 770,
+    "seconds": 1.07,
+    "description": "占领祭坛",
+    "bus": "sfx",
+    "priority": 1
+  },
+  {
+    "id": "altar_lost",
+    "style": "sweep",
+    "hz": 390,
+    "seconds": 0.61,
+    "description": "祭坛失效",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "altar_progress",
+    "style": "pulse",
+    "hz": 490,
+    "seconds": 0.22,
+    "description": "占领进度",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "gold",
+    "style": "metal",
+    "hz": 1020,
+    "seconds": 0.28,
+    "description": "获得金币",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "levelup",
+    "style": "chord",
+    "hz": 880,
+    "seconds": 0.84,
+    "description": "升级",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "kill",
+    "style": "metal",
+    "hz": 625,
+    "seconds": 0.76,
+    "description": "击败敌人",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "death",
+    "style": "noise",
+    "hz": 180,
+    "seconds": 1.05,
+    "description": "角色死亡",
+    "bus": "sfx",
+    "priority": 0
+  },
+  {
+    "id": "respawn",
+    "style": "chord",
+    "hz": 530,
+    "seconds": 0.75,
+    "description": "复活",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "victory",
+    "style": "chord",
+    "hz": 740,
+    "seconds": 2.2,
+    "description": "胜利",
+    "bus": "sfx",
+    "priority": 0
+  },
+  {
+    "id": "defeat",
+    "style": "chord",
+    "hz": 185,
+    "seconds": 1.91,
+    "description": "失败",
+    "bus": "sfx",
+    "priority": 0
+  },
+  {
+    "id": "low_health",
+    "style": "pulse",
+    "hz": 250,
+    "seconds": 0.62,
+    "description": "低生命警报",
+    "bus": "sfx",
+    "priority": 0
+  },
+  {
+    "id": "heal",
+    "style": "chord",
+    "hz": 690,
+    "seconds": 0.42,
+    "description": "治疗",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "shield_break",
+    "style": "noise",
+    "hz": 550,
+    "seconds": 0.53,
+    "description": "护盾破裂",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "enemy_windup",
+    "style": "sweep",
+    "hz": 420,
+    "seconds": 0.52,
+    "description": "敌人蓄力",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "danger",
+    "style": "pulse",
+    "hz": 750,
+    "seconds": 0.44,
+    "description": "危险提示",
+    "bus": "sfx",
+    "priority": 1
+  },
+  {
+    "id": "team_ping",
+    "style": "pulse",
+    "hz": 850,
+    "seconds": 0.45,
+    "description": "队伍信号",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "ui_confirm",
+    "style": "tone",
+    "hz": 860,
+    "seconds": 0.14,
+    "description": "确认",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "ui_cancel",
+    "style": "tone",
+    "hz": 380,
+    "seconds": 0.18,
+    "description": "取消",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "focus",
+    "style": "tone",
+    "hz": 670,
+    "seconds": 0.07,
+    "description": "焦点改变",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "shop",
+    "style": "chord",
+    "hz": 440,
+    "seconds": 0.44,
+    "description": "装备商店",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "buy",
+    "style": "metal",
+    "hz": 920,
+    "seconds": 0.37,
+    "description": "购买装备",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "ambience",
+    "style": "ambient",
+    "hz": 110,
+    "seconds": 3.4,
+    "description": "环境低频氛围",
+    "bus": "ambient",
+    "priority": 2
+  },
+  {
+    "id": "countdown",
+    "style": "pulse",
+    "hz": 550,
+    "seconds": 0.45,
+    "description": "倒数",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "match_start",
+    "style": "chord",
+    "hz": 630,
+    "seconds": 1.07,
+    "description": "对战开始",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "match_end",
+    "style": "chord",
+    "hz": 330,
+    "seconds": 0.91,
+    "description": "对战结束",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "recon_stale",
+    "style": "tone",
+    "hz": 290,
+    "seconds": 0.38,
+    "description": "侦察情报过期",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "recon_contact",
+    "style": "pulse",
+    "hz": 1150,
+    "seconds": 0.32,
+    "description": "发现接触目标",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "lane_alert",
+    "style": "pulse",
+    "hz": 460,
+    "seconds": 0.51,
+    "description": "兵线告警",
+    "bus": "sfx",
+    "priority": 2
+  },
+  {
+    "id": "base_under_attack",
+    "style": "pulse",
+    "hz": 195,
+    "seconds": 0.93,
+    "description": "基地遭受攻击",
+    "bus": "sfx",
+    "priority": 0
+  }
+]
