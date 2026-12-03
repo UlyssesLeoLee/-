@@ -14,7 +14,7 @@ class GameAudio {
   static final List<Map<String, dynamic>> _catalog = [];
   final List<Map<String, dynamic>> cueList = [];
   final _tts = FlutterTts();
-  bool ready = false, speechEnabled = false, muted = false;
+  bool ready = false, speechEnabled = true, muted = false;
   double masterVolume = .85;
   int _speechSequence = 0;
 
