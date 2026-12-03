@@ -2,7 +2,7 @@
 //! Room admission is capped at 3 players per team. Not a public production identity service.
 use axum::{
     extract::{State, ws::{Message, WebSocket, WebSocketUpgrade}},
-    http::StatusCode,
+    http::{StatusCode, HeaderMap, header},
     response::IntoResponse,
     routing::get,
     Json, Router,
@@ -14,13 +14,15 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, net::SocketAddr, sync::{
     Arc, atomic::{AtomicU64, Ordering},
 }};
-use tokio::{net::TcpListener, sync::Mutex, time::{self, Duration}};
+use tokio::{net::TcpListener, sync::{Mutex, Semaphore}, time::{self, Duration}};
+use std::time::Instant;
 use uuid::Uuid;
 
 #[derive(Clone)]
 struct ServerState {
     rooms:Arc<Mutex<BTreeMap<String,RoomSlot>>>,
     ids:Arc<AtomicU64>,
+    slots:Arc<Semaphore>,
 }
 struct RoomSlot { arena:Arc<Mutex<Arena>>, idle:u32 }
 #[derive(Deserialize,Debug)]
@@ -55,9 +57,22 @@ fn parse_command(message:ClientMessage)->Option<(u64,Command)>{
         ClientMessage::Join{..}=>None,
     }
 }
-async fn ws_handler(ws:WebSocketUpgrade, State(state):State<ServerState>)
-    ->impl IntoResponse {
-    ws.max_message_size(4096).on_upgrade(move|stream|connection(stream,state))
+async fn ws_handler(ws:WebSocketUpgrade, State(state):State<ServerState>,
+                    headers:HeaderMap)->Result<impl IntoResponse,StatusCode> {
+    // Browsers must be explicitly allowlisted. Native clients typically omit Origin.
+    if let Some(origin)=headers.get(header::ORIGIN) {
+        let origin=origin.to_str().map_err(|_|StatusCode::FORBIDDEN)?;
+        let allowed=std::env::var("ECHO_ALLOWED_ORIGINS").unwrap_or_default();
+        if !allowed.split(',').any(|entry|!entry.is_empty()&&entry.trim()==origin){
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    let permit=state.slots.clone().try_acquire_owned()
+        .map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(ws.max_message_size(4096).on_upgrade(move|stream|async move{
+        let _permit=permit;
+        connection(stream,state).await;
+    }))
 }
 async fn send_json(write:&mut futures_util::stream::SplitSink<WebSocket,Message>,
                     obj:Value)->Result<(),()> {
@@ -123,6 +138,9 @@ async fn connection(stream:WebSocket,state:ServerState){
         "message":"已进入共鸣战线，选择准备后等待对手"
     })).await.is_err(){arena.lock().await.leave(id);return;}
     let mut next=time::interval(Duration::from_millis(200));
+    let mut command_window=Instant::now();
+    let mut command_count=0u32;
+    let mut abuse=0u32;
     loop{
         tokio::select!{
             item=read.next()=>{
@@ -144,6 +162,17 @@ async fn connection(stream:WebSocket,state:ServerState){
                     continue;
                 };
                 let is_scan=matches!(cmd,Command::Scan);
+                if command_window.elapsed()>=Duration::from_secs(1){
+                    command_window=Instant::now();command_count=0;abuse=0;
+                }
+                command_count+=1;
+                if command_count>24 {
+                    abuse+=1;
+                    if abuse>10 {break;}
+                    if send_json(&mut write,json!({"type":"error",
+                        "message":"操作频率过高，请降低请求速度"})).await.is_err(){break;}
+                    continue;
+                }
                 let result={arena.lock().await.command(id,seq,cmd)};
                 match result{
                     Ok(echoes)=>{
@@ -182,6 +211,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let state=ServerState{
         rooms:Arc::new(Mutex::new(BTreeMap::new())),
         ids:Arc::new(AtomicU64::new(1)),
+        slots:Arc::new(Semaphore::new(512)),
     };
     // A single 20Hz ticker owns all room mutations. Empty rooms expire after 10min.
     let update=state.clone();
@@ -208,9 +238,10 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
         })))}))
         .route("/ws",get(ws_handler))
         .with_state(state);
-    let address=SocketAddr::from(([0,0,0,0],port));
+    let host=std::env::var("ECHO_HOST").unwrap_or_else(|_|"127.0.0.1".into());
+    let address:SocketAddr=format!("{host}:{port}").parse()?;
     let listener=TcpListener::bind(address).await?;
-    println!("ECHO FRONT guest game server on {address}; use WSS proxy in public deployments.");
+    println!("ECHO FRONT guest server on {address}; for LAN use ECHO_HOST=0.0.0.0; never expose directly to internet.");
     axum::serve(listener,app).await?;
     Ok(())
 }
