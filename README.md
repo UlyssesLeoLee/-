@@ -38,6 +38,7 @@ Requires Python 3.10+ and a supported Flutter SDK (Dart >=3.11).
 python3 tools/generate_audio.py
 python3 tools/generate_audio.py --check
 flutter create --platforms=android,web --project-name echo_front .
+python3 tools/configure_android_debug.py  # debug APK permits local ws:// only
 flutter pub get
 flutter analyze
 flutter test

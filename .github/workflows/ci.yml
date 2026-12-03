@@ -44,6 +44,8 @@ jobs:
         run: python3 tools/generate_audio.py
       - name: Generate platform scaffolding
         run: flutter create --platforms=android,web --project-name echo_front .
+      - name: Allow ws:// only in debug emulator and LAN testing
+        run: python3 tools/configure_android_debug.py
       - name: Resolve packages
         run: flutter pub get
       - name: Static analysis

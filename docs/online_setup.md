@@ -70,3 +70,7 @@ JSON over WebSocket，连接后客户端第一条发送：
 ### 容器网络自检
 
 `compose.yaml` 在容器内通过 `ECHO_HOST=0.0.0.0` 监听，以便 Docker NAT 转发，**宿主机端口仍严格绑定 `127.0.0.1:3000`**。容器内监听全网接口并不意味着对公网发布。非容器本机运行仍默认安全绑定本机127.0.0.1；真实手机 LAN 联机需显式调整网络及防火墙。
+
+### Android 9+ 本地调试网络策略
+
+Flutter 官方 Android 网络策略会阻止默认明文连接。本项目在生成 Android 平台后，使用 `python3 tools/configure_android_debug.py` 仅向 `android/app/src/debug` 写入临时的网络配置，支持本地受控网络中通过 `ws://` 进行测试。**不能把此调试版作为公网上架包**；发布版不得包含明文例外，并必须使用 WSS。

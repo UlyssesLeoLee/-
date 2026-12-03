@@ -365,7 +365,12 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     '第四课：技能一是角色专属攻击或治疗，技能二回复生命，技能三是终极技。技能有冷却。普通攻击必须先发现目标，或与敌人发生近距离接触。',
     '第五课：与队友推动日线和月线兵线，摧毁至少一座敌方防御塔，再攻击敌方基地。祭坛需要五秒控制。可随时查询战况和空间导航。祝你好运。',
   ];
-  void guide(){
+  Future<void> guide() async {
+    if(!audio.ready) {
+      try{await audio.initialize();}
+      catch(_){report('语音功能初始化失败，教程文字仍可使用');}
+    }
+    if(!mounted)return;
     final index=guideStep;
     guideStep=(guideStep+1)%_guideText.length;
     report('新手引导第'+(index+1).toString()+'课：'+_guideText[index],
