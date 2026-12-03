@@ -440,10 +440,9 @@ impl Arena {
                             seen_at:self.tick,expires_at:self.tick+70,
                         }));
                     }
-                }else if let Some(u)=self.units.get(&target){
-                    if u.team!=me.team {
-                        self.known_units.insert((id,target),self.tick+70);
-                    }
+                }else if let Some(u)=self.units.get(&target)
+                    && u.team!=me.team {
+                    self.known_units.insert((id,target),self.tick+70);
                 }
             }
         }
