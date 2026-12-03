@@ -83,6 +83,7 @@ pub struct Player {
     #[serde(skip)] pub next_scan: u64, #[serde(skip)] pub skills: [u64;3],
     #[serde(skip)] pub revive_at: u64, #[serde(skip)] pub xp: u32,
     #[serde(skip)] pub slot: usize,
+    #[serde(skip)] pub disconnected_at: Option<u64>,
 }
 impl Player {
     fn create(id: u64, name: String, team: usize, slot: usize,
@@ -94,7 +95,7 @@ impl Player {
             pos:spawn_position(team,slot),facing:if team==0 {0.0}else{PI},
             hp:max_hp,max_hp,level:1,gold:0,kills:0,deaths:0,ready:false,
             connected:true,bonus:0,secret,seq:0,next_move:0,next_attack:0,
-            next_scan:0,skills:[0;3],revive_at:0,xp:0,slot,
+            next_scan:0,skills:[0;3],revive_at:0,xp:0,slot,disconnected_at:None,
         }
     }
     fn team_idx(&self) -> usize { if self.team=="blue" {0}else{1} }
@@ -105,6 +106,7 @@ pub struct Unit {
     pub id: u64, pub kind: String, pub team: String, pub pos: Point,
     pub hp: i32, pub max_hp: i32, pub lane: usize,
     #[serde(skip)] pub next_attack: u64,
+    #[serde(skip)] pub born_at: u64,
 }
 impl Unit {
     fn team_idx(&self)->usize { if self.team=="blue" {0}else{1} }
@@ -124,7 +126,7 @@ pub struct Echo {
 #[derive(Clone, Debug, Serialize)]
 pub struct LastSeen {
     pub id:u64, pub name:String, pub hero:String, pub team:String,
-    pub pos:Point, pub hp:i32, pub max_hp:i32, pub expires_at:u64,
+    pub pos:Point, pub hp:i32, pub max_hp:i32, pub seen_at:u64, pub expires_at:u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatchPhase { Waiting, Fighting, Finished }
@@ -169,6 +171,7 @@ pub struct Arena {
     pub units:BTreeMap<u64,Unit>,
     pub events:BTreeMap<u64,VecDeque<Event>>,
     pub known:BTreeMap<(u64,u64),(u64,LastSeen)>,
+    pub known_units:BTreeMap<(u64,u64),u64>,
     next_unit:u64, last_wave:u64,
     altar:Point, altar_progress:[u64;2], altar_owner:Option<usize>,
     altar_buff_until:u64,
@@ -179,7 +182,7 @@ impl Arena {
         let mut a=Self {
             tick:0,phase:MatchPhase::Waiting,winner:None,players:BTreeMap::new(),
             units:BTreeMap::new(),events:BTreeMap::new(),known:BTreeMap::new(),
-            next_unit:10000,last_wave:0,altar:Point{x:10.0,y:6.0},
+            next_unit:10000,last_wave:0,known_units:BTreeMap::new(),altar:Point{x:10.0,y:6.0},
             altar_progress:[0,0],altar_owner:None,altar_buff_until:0,
         };
         for t in 0..2 {
@@ -195,13 +198,13 @@ impl Arena {
     fn spawn_unit(&mut self,kind:&str,t:usize,pos:Point,hp:i32,lane:usize) {
         let id=self.next_unit;self.next_unit+=1;
         self.units.insert(id,Unit{id,kind:kind.into(),team:side(t).into(),
-            pos,hp,max_hp:hp,lane,next_attack:0});
+            pos,hp,max_hp:hp,lane,next_attack:0,born_at:self.tick});
     }
     pub fn join(&mut self,id:u64,name:String,hero:&str,token:String)
         -> Result<(String,usize),&'static str> {
         if let Some(existing)=self.players.values_mut().find(|p|p.secret==token && !token.is_empty()) {
             if existing.connected {return Err("此会话已经在线");}
-            existing.connected=true;
+            existing.connected=true;existing.disconnected_at=None;
             return Ok((existing.team.clone(),existing.slot));
         }
         if self.phase!=MatchPhase::Waiting {return Err("本局已经开始，仅允许原玩家重连");}
@@ -221,7 +224,7 @@ impl Arena {
         self.players.values().find(|p|p.secret==token).map(|p|p.id)
     }
     pub fn leave(&mut self,id:u64) {
-        if let Some(p)=self.players.get_mut(&id) {p.connected=false;}
+        if let Some(p)=self.players.get_mut(&id) {p.connected=false;p.disconnected_at=Some(self.tick);}
         self.broadcast(Event::new("recon_stale","有玩家断线，可用重连口令返回",1));
     }
     pub fn connected_count(&self)->usize {
@@ -235,6 +238,11 @@ impl Arena {
     pub fn broadcast(&mut self,e:Event) {
         let ids:Vec<u64>=self.players.keys().copied().collect();
         for id in ids {self.emit_to(id,e.clone());}
+    }
+    pub fn emit_team(&mut self,team:usize,ev:Event) {
+        let members:Vec<u64>=self.players.values().filter(|p|p.team_idx()==team)
+            .map(|p|p.id).collect();
+        for id in members {self.emit_to(id,ev.clone());}
     }
     pub fn drain(&mut self,id:u64)->Vec<Event> {
         self.events.entry(id).or_default().drain(..).collect()
@@ -286,12 +294,12 @@ impl Arena {
             Command::Attack=>{
                 if self.tick<me.next_attack{return Err(RuleError::RateLimited);}
                 let (pos,team,bonus,hero)=(me.pos,me.team_idx(),me.bonus,me.hero.clone());
-                let enemy=self.find_target(pos,team,2.8);
+                let enemy=self.find_perceived_target(id,2.8);
+                self.players.get_mut(&id).expect("validated").next_attack=self.tick+16;
                 if let Some(t)=enemy {
                     self.hit(t,hero_stats(&hero).1+bonus,Some(id));
-                    self.players.get_mut(&id).expect("validated").next_attack=self.tick+16;
                     self.emit_to(id,Event::new("attack","普通攻击命中",2));
-                }else{self.emit_to(id,Event::new("miss","攻击范围内无可命中目标",2));}
+                }else{self.emit_to(id,Event::new("miss","攻击没有命中已发现的目标",2));}
                 vec![]
             }
             Command::Skill{slot}=>{
@@ -325,14 +333,13 @@ impl Arena {
                         self.emit_to(id,Event::new("skill_storm","团队共鸣，范围治疗完成",1));
                     }
                     (_,1)=>{
-                        if let Some(t)=self.find_target(pos,team,5.0) {
+                        if let Some(t)=self.find_perceived_target(id,5.0) {
                             self.hit(t,if hero=="guardian"{30}else{37},Some(id));
-                            self.emit_to(id,Event::new("skill_arrow","释放共鸣穿刺",1));
-                        }else{return Err(RuleError::InvalidInput);}
+                        }
+                        self.emit_to(id,Event::new("skill_arrow","释放共鸣穿刺",1));
                     }
                     (_,3)=>{
                         let targets=self.targets_within(pos,team,4.2);
-                        if targets.is_empty(){return Err(RuleError::InvalidInput);}
                         for t in targets {self.hit(t,if hero=="guardian"{40}else{50},Some(id));}
                         self.emit_to(id,Event::new("skill_storm","回声风暴，范围攻击完成",1));
                     }
@@ -351,7 +358,7 @@ impl Arena {
                 p.gold-=60;p.bonus+=6;
                 self.emit_to(id,Event::new("buy","购买战弦强化，攻击力提升",1));vec![]
             }
-            Command::Ping=>{self.broadcast(Event::new("team_ping","队友发起战术信号",1));vec![]}
+            Command::Ping=>{self.emit_team(me.team_idx(),Event::new("team_ping","队友发起战术信号",1));vec![]}
         };
         self.players.get_mut(&id).expect("validated").seq=seq;
         Ok(echoed)
@@ -456,6 +463,32 @@ impl Arena {
         });
         targets.first().copied()
     }
+    fn find_perceived_target(&self,id:u64,range:f64)->Option<u64>{
+        let me=self.players.get(&id)?;
+        let mut candidates=self.targets_within(me.pos,me.team_idx(),range);
+        candidates.retain(|target|{
+            if let Some(p)=self.players.get(target){
+                me.pos.distance(p.pos)<=0.9 ||
+                self.known.get(&(id,*target)).is_some_and(|(expiry,_)|*expiry>=self.tick)
+            }else if let Some(u)=self.units.get(target){
+                u.kind!="creep" || me.pos.distance(u.pos)<=1.1 ||
+                self.known_units.get(&(id,*target)).is_some_and(|expiry|*expiry>=self.tick)
+            }else{false}
+        });
+        candidates.sort_by(|a,b|{
+            let score=|target:u64|{
+                let priority=if let Some(u)=self.units.get(&target){
+                    if u.kind=="creep"{0}else if u.kind=="core"{3}else{2}
+                }else{1};
+                let pos=self.players.get(&target).map(|p|p.pos)
+                    .or_else(||self.units.get(&target).map(|u|u.pos))
+                    .unwrap_or(me.pos);
+                (priority,(me.pos.distance(pos)*1000.0) as u32)
+            };
+            score(*a).cmp(&score(*b))
+        });
+        candidates.first().copied()
+    }
     fn hit(&mut self,target:u64,damage:i32,source:Option<u64>) {
         let boosted = source.and_then(|id|self.players.get(&id))
             .is_some_and(|p| self.altar_owner==Some(p.team_idx())
@@ -473,7 +506,7 @@ impl Arena {
                 let pp=self.players.get(&target).expect("valid").clone();
                 self.known.insert((id,target),(self.tick+70,LastSeen{
                     id:target,name:pp.name,hero:pp.hero,team:pp.team,pos:pp.pos,
-                    hp:pp.hp,max_hp:pp.max_hp,expires_at:self.tick+70,
+                    hp:pp.hp,max_hp:pp.max_hp,seen_at:self.tick,expires_at:self.tick+70,
                 }));
             }
             self.emit_to(target,Event::new(if dead{"death"}else{"hit"},
@@ -496,7 +529,7 @@ impl Arena {
                 }
                 if kind=="core"{
                     let winner=if team=="blue"{"red"}else{"blue"};
-                    self.finish(winner);
+                    self.finish(Some(winner));
                 }
             }
         }
@@ -513,13 +546,17 @@ impl Arena {
             }else{self.emit_to(id,Event::new("gold","获得金币与经验",2));}
         }
     }
-    fn finish(&mut self,winner:&str){
+    fn finish(&mut self,winner:Option<&str>){
         if self.phase==MatchPhase::Finished{return;}
-        self.phase=MatchPhase::Finished;self.winner=Some(winner.into());
+        self.phase=MatchPhase::Finished;self.winner=winner.map(str::to_string);
         let players:Vec<(u64,String)>=self.players.values().map(|p|(p.id,p.team.clone())).collect();
         for (id,team) in players {
-            self.emit_to(id,Event::new(if team==winner{"victory"}else{"defeat"},
-                if team==winner{"胜利，敌方基地已摧毁"}else{"失败，我方基地被摧毁"},0));
+            let (cue,message)=match winner{
+                Some(w) if w==team => ("victory","胜利，敌方基地已摧毁"),
+                Some(_) => ("defeat","失败，我方基地被摧毁"),
+                None => ("match_end","平局，双方基地战况相同"),
+            };
+            self.emit_to(id,Event::new(cue,message,0));
         }
     }
     fn spawn_wave(&mut self){
@@ -536,6 +573,13 @@ impl Arena {
     }
     pub fn step(&mut self){
         self.tick+=1;
+        if self.phase==MatchPhase::Waiting {
+            let expired:Vec<u64>=self.players.values().filter(|p|
+                !p.connected&&p.disconnected_at.is_some_and(|at|
+                self.tick.saturating_sub(at)>=600)).map(|p|p.id).collect();
+            for id in expired{self.players.remove(&id);self.events.remove(&id);}
+            return;
+        }
         if self.phase!=MatchPhase::Fighting{return;}
         if self.tick-self.last_wave>=320{self.spawn_wave();self.last_wave=self.tick;}
         let ids:Vec<u64>=self.players.keys().copied().collect();
@@ -549,6 +593,7 @@ impl Arena {
             }
         }
         self.known.retain(|_,(expiry,_)|*expiry>=self.tick);
+        self.known_units.retain(|_,expiry|*expiry>=self.tick);
         // Autonomous creeps and towers: deterministic, with line-of-sight attacks.
         let unit_ids:Vec<u64>=self.units.keys().copied().collect();
         for id in unit_ids {
@@ -593,11 +638,12 @@ impl Arena {
         if self.altar_owner.is_some() && self.tick>=self.altar_buff_until{
             self.altar_owner=None;self.altar_progress=[0,0];self.broadcast(Event::new("altar_lost","祭坛增益结束",2));
         }
-        self.units.retain(|_,u|u.hp>0 || u.kind!="creep");
+        self.units.retain(|_,u|(u.hp>0 || u.kind!="creep") &&
+            (u.kind!="creep" || self.tick.saturating_sub(u.born_at)<1800));
         if self.tick>20*60*12 {
             let blue:i32=self.units.values().filter(|u|u.team=="blue"&&u.kind=="core").map(|u|u.hp).sum();
             let red:i32=self.units.values().filter(|u|u.team=="red"&&u.kind=="core").map(|u|u.hp).sum();
-            self.finish(if blue>=red{"blue"}else{"red"});
+            self.finish(if blue==red{None}else if blue>red{Some("blue")}else{Some("red")});
         }
     }
     pub fn frame(&self,id:u64)->Option<Frame>{
@@ -609,7 +655,9 @@ impl Arena {
             .map(|(_,(_,last))|last.clone()).collect();
         let units=self.units.values().filter(|u|{
             if u.team==me.team||u.kind=="core"||u.kind.starts_with("tower") {return true;}
-            me.pos.distance(u.pos)<=3.0&&los(me.pos,u.pos)
+            (me.pos.distance(u.pos)<=1.1 ||
+               self.known_units.get(&(id,u.id)).is_some_and(|expiry|*expiry>=self.tick))
+               &&los(me.pos,u.pos)
         }).cloned().collect();
         let team_index=me.team_idx();
         Some(Frame{tick:self.tick,phase:self.phase.label().into(),winner:self.winner.clone(),
