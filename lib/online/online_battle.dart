@@ -20,14 +20,20 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   WebSocketChannel? socket;
   StreamSubscription<dynamic>? subscription;
   String hero = 'lyra', notice = '填写房间信息后进入联机对战';
+  int guideStep = 0;
   String team = '', token = '';
   bool connected = false, connecting = false, prepared = false;
   bool audioError = false;
   int sequence = 0, echoEpoch = 0;
+  final Map<int,DateTime> scanStarted = {};
+  final Map<String,DateTime> lastAnnouncement = {};
+  Timer? moveTimer;
+  String moving = '';
   Map<String,dynamic>? frame;
   @override
   void dispose() {
     echoEpoch++;
+    moveTimer?.cancel();
     unawaited(subscription?.cancel() ?? Future<void>.value());
     unawaited(socket?.sink.close() ?? Future<void>.value());
     unawaited(audio.dispose());
@@ -83,8 +89,33 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   }
   void lost(String text){
     if(!mounted)return;
+    stopMovement();
     setState((){connected=false;prepared=false;connecting=false;});
     report(text,urgent:true);
+  }
+  void stopMovement({bool announce=false}){
+    moveTimer?.cancel();
+    moveTimer=null;
+    final stopped=moving.isNotEmpty;
+    moving='';
+    if(mounted)setState((){});
+    if(announce&&stopped)report('移动已停止',urgent:true);
+  }
+  void toggleMovement(String direction,double forward,double strafe){
+    if(moving==direction){stopMovement(announce:true);return;}
+    stopMovement();
+    moving=direction;
+    setState((){});
+    send('move',{'forward':forward,'strafe':strafe});
+    HapticFeedback.selectionClick();
+    unawaited(audio.speak('持续'+direction+'，再按一次停止',interrupt:true));
+    moveTimer=Timer.periodic(const Duration(milliseconds:120),(_){
+      if(!mounted||!connected||frame?['phase']!='fighting' ||
+          ((map(frame?['me'])?['hp'] as num?)?.toInt()??0)<=0){
+        stopMovement();return;
+      }
+      send('move',{'forward':forward,'strafe':strafe});
+    });
   }
   void receive(dynamic incoming){
     if(incoming is! String)return;
@@ -97,6 +128,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         setState((){
           connected=true;connecting=false;
           team=(packet['team']??'').toString();
+          room.text=(packet['room']??room.text).toString();
           token=(packet['resume_token']??'').toString();
           final last=(packet['last_seq'] as num?)?.toInt()??0;
           if(last>sequence)sequence=last;
@@ -107,33 +139,64 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         final data=map(packet['data']);if(data==null)return;
         final old=frame?['phase'];
         setState(()=>frame=data);
+        if(data['phase']!='fighting' ||
+            ((map(data['me'])?['hp'] as num?)?.toInt()??0)<=0) {
+          if(moving.isNotEmpty)stopMovement();
+        }
         if(old!='fighting'&&data['phase']=='fighting'){
           audio.play('match_start');
           report('比赛开始，保护己方基地，摧毁敌方基地',urgent:true);
         }
         if(old!='finished'&&data['phase']=='finished'){
           final win=data['winner']==team;
-          report(win?'胜利！敌方基地被摧毁':'比赛结束，我方落败',urgent:true);
+          final me=map(data['me']);
+          final score='，个人击杀'+(me?['kills']??0).toString()+
+              '，死亡'+(me?['deaths']??0).toString();
+          report((data['winner']==null?'双方平局':
+             (win?'胜利！敌方基地被摧毁':'比赛结束，我方落败'))+score,
+             urgent:true);
         }
       case 'event':
         final ev=map(packet['data']);if(ev==null)return;
-        audio.play((ev['cue']??'').toString());
+        final cue=(ev['cue']??'').toString();
+        audio.play(cue);
         final priority=(ev['priority'] as num?)?.toInt()??2;
         if(priority<=1){
-          report((ev['text']??'').toString(),urgent:priority==0);
+          final message=(ev['text']??'').toString();
+          report(message,urgent:priority==0);
+          if(priority==1){
+            final now=DateTime.now();
+            final previous=lastAnnouncement[cue];
+            if(previous==null||now.difference(previous).inSeconds>=2){
+              lastAnnouncement[cue]=now;
+              final scan=echoEpoch;
+              Future.delayed(const Duration(milliseconds:350),(){
+                if(mounted&&scan==echoEpoch){
+                  unawaited(audio.speak(message));
+                }
+              });
+            }
+          }
         }
       case 'echoes':
-        playEchoes(maps(packet['returns']));
+        playEchoes(maps(packet['returns']),scanSeq:(packet['seq'] as num?)?.toInt());
       case 'error':
-        audio.play('blocked');
-        report((packet['message']??'未知服务器错误').toString());
+        final error=(packet['message']??'未知服务器错误').toString();
+        audio.play(error.contains('冷却')?'cooldown':'blocked');
+        if(error.contains('障碍')||error.contains('无效玩家')||
+           error.contains('房间')||error.contains('无法')) {
+          HapticFeedback.mediumImpact();
+          report(error,urgent:true);
+        }else{report(error);}
+
     }
   }
-  void playEchoes(List<Map<String,dynamic>> echoes){
+  void playEchoes(List<Map<String,dynamic>> echoes,{int? scanSeq}){
     final epoch=++echoEpoch;
     audio.cancelSpeech();
-    audio.play('pulse');
-    HapticFeedback.selectionClick();
+    final started=scanSeq==null?null:scanStarted.remove(scanSeq);
+    final elapsed=started==null?0:DateTime.now().difference(started).inMilliseconds;
+    if(started==null)audio.play('pulse');
     final spoken=<String>[];
     for(final e in echoes){
       final kind=(e['kind']??'').toString();
@@ -143,7 +206,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       final direction=bearing< -math.pi/6?'左前方':bearing>math.pi/6?'右前方':'正前方';
       spoken.add(direction+(e['label']??kind).toString()+
         ' '+distance.toStringAsFixed(1)+'米');
-      Future.delayed(Duration(milliseconds:delay.clamp(0,1500)),(){
+      Future.delayed(Duration(milliseconds:(delay-elapsed).clamp(0,1500)),(){
         if(!mounted||echoEpoch!=epoch)return;
         audio.play(kind,pan:math.sin(bearing)*.9,
           gain:(.95-distance*.065).clamp(.22,1.0));
@@ -158,9 +221,32 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   }
   void send(String type,[Map<String,dynamic> params=const {}]){
     if(!connected || socket==null){report('尚未进入联机房间');return;}
+    final next=++sequence;
+    if(type=='scan'){
+      scanStarted[next]=DateTime.now();
+      if(scanStarted.length>8)scanStarted.remove(scanStarted.keys.first);
+      audio.cancelSpeech();
+      audio.play('pulse');
+      HapticFeedback.selectionClick();
+    }
     try{
-      socket!.sink.add(jsonEncode({'type':type,'seq':++sequence,...params}));
+      socket!.sink.add(jsonEncode({'type':type,'seq':next,...params}));
     }catch(_){lost('网络操作发送失败');}
+  }
+  String cooldownHint(int slot){
+    final list=frame?['cooldowns'];
+    if(list is! List||list.length<slot)return '冷却状态未知';
+    final seconds=(list[slot-1] as num?)?.toDouble()??0;
+    return seconds<=.05?'已就绪':
+      '冷却还剩'+seconds.toStringAsFixed(1)+'秒';
+  }
+  String get cooldownSummary {
+    final scan=(frame?['scan_cooldown'] as num?)?.toDouble()??0;
+    final attack=(frame?['attack_cooldown'] as num?)?.toDouble()??0;
+    return '。扫描'+(scan<=.05?'已就绪':'冷却'+scan.toStringAsFixed(1)+'秒')+
+      '；普攻'+(attack<=.05?'已就绪':'冷却'+attack.toStringAsFixed(1)+'秒')+
+      '；技能一'+cooldownHint(1)+'；技能二'+cooldownHint(2)+
+      '；终极技能'+cooldownHint(3);
   }
   String get summary {
     final me=map(frame?['me']);
@@ -168,14 +254,134 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     return '生命 '+(me['hp']??0).toString()+'/'+(me['max_hp']??0).toString()+
       '，等级'+(me['level']??1).toString()+'，金币'+(me['gold']??0).toString()+
       '。房间在线 '+(frame?['players_connected']??0).toString()+
-      '，已准备 '+(frame?['ready_count']??0).toString()+
-      '。状态 '+(frame?['phase']??'waiting').toString();
+      '，已准备 '+(frame?['ready_count']??0).toString()+'/'+
+      (frame?['required_players']??2).toString()+
+      '。状态 '+(frame?['phase']??'waiting').toString()+
+      (frame?['phase']=='fighting'?cooldownSummary:'');
   }
   void statusReport(){
     report(summary+'。已知敌人'+maps(frame?['enemies']).length.toString()+
       '名，队友'+maps(frame?['allies']).length.toString()+'名。祭坛进度'+
       ((((frame?['altar_progress'] as num?)?.toDouble()??0)*100).round()).toString()+'%。',
       urgent:true);
+  }
+  /// Uses only the already-filtered server frame: no hidden positions.
+  Future<void> openAudioLab() async {
+    stopMovement();
+    try {if(!audio.ready)await audio.initialize();}
+    catch(_){report('声音引擎未初始化，无法打开声音图鉴',urgent:true);return;}
+    if(!mounted)return;
+    showModalBottomSheet<void>(
+      context:context,isScrollControlled:true,
+      builder:(context)=>StatefulBuilder(
+        builder:(ctx,update)=>SafeArea(child:SizedBox(
+          height:MediaQuery.sizeOf(ctx).height*.82,
+          child:Column(children:[
+            const Padding(padding:EdgeInsets.all(12),
+              child:Text('声音与无障碍偏好',style:TextStyle(
+                fontSize:18,fontWeight:FontWeight.bold))),
+            const Text('战斗音效音量'),
+            Semantics(label:'战斗音效音量',
+              child:Slider(value:audio.masterVolume,min:0.1,max:1,
+                divisions:9,onChanged:(v){
+                  update(()=>audio.masterVolume=v);
+                  if(mounted)setState((){});
+                })),
+            const Text('游戏播报速度'),
+            Semantics(label:'游戏语音播报速度',
+              child:Slider(value:audio.speechRate,min:.25,max:.75,
+                divisions:10,onChanged:(v){
+                  update(()=>audio.speechRate=v);
+                  unawaited(audio.changeSpeechRate(v));
+                })),
+            SwitchListTile(
+              value:audio.speechEnabled,
+              title:const Text('启用游戏语音提示'),
+              subtitle:const Text('系统 TalkBack 或 VoiceOver 可以同时使用'),
+              onChanged:(v){
+                update(()=>audio.speechEnabled=v);
+                if(mounted)setState((){});
+              },
+            ),
+            const Padding(padding:EdgeInsets.all(8),
+              child:Text('声音图鉴：按名称逐个试听所有原创声纹')),
+            Expanded(child:ListView.builder(
+              itemCount:audio.cueList.length,
+              itemBuilder:(ctx,index){
+                final entry=audio.cueList[index];
+                final id=(entry['id']??'').toString();
+                return ListTile(
+                  title:Text((entry['description']??id).toString()),
+                  subtitle:Text(id),
+                  trailing:const Icon(Icons.play_arrow),
+                  onTap:()=>audio.play(id),
+                );
+              },
+            )),
+            TextButton(onPressed:()=>Navigator.pop(ctx),
+              child:const Text('关闭音频设置')),
+          ]),
+        )),
+      ),
+    );
+  }
+  void spatialReport(){
+    final me=map(frame?['me']);final p=map(me?['pos']);
+    if(me==null||p==null){report('战场信息未就绪',urgent:true);return;}
+    final x=(p['x'] as num?)?.toDouble()??0;
+    final y=(p['y'] as num?)?.toDouble()??0;
+    final heading=(me['facing'] as num?)?.toDouble()??0;
+    final terms=<String>[];
+    void describe(String name,Map<String,dynamic>? place,{String? freshness}){
+      if(place==null)return;
+      final dx=((place['x'] as num?)?.toDouble()??0)-x;
+      final dy=((place['y'] as num?)?.toDouble()??0)-y;
+      final distance=math.sqrt(dx*dx+dy*dy);
+      final relative=math.atan2(math.sin(math.atan2(dy,dx)-heading),
+                               math.cos(math.atan2(dy,dx)-heading));
+      final direction=relative.abs()>2.6?'身后':
+        relative< -0.45?'左前方':relative>0.45?'右前方':'正前方';
+      terms.add(name+'，'+direction+'，'+distance.toStringAsFixed(1)+'米'+
+        (freshness==null?'':'，'+freshness));
+    }
+    describe('回声祭坛',map(frame?['altar']));
+    for(final ally in maps(frame?['allies']).take(2)){
+      describe('队友'+(ally['name']??'').toString(),map(ally['pos']));
+    }
+    final now=(frame?['tick'] as num?)?.toInt()??0;
+    for(final foe in maps(frame?['enemies']).take(3)){
+      final t=(foe['seen_at'] as num?)?.toInt()??0;
+      final age=(math.max(0,now-t)/20).toStringAsFixed(1);
+      describe('已侦察敌人'+(foe['name']??'').toString(),map(foe['pos']),
+        freshness:age+'秒前的最后位置，不代表当前位置');
+    }
+    report(terms.isEmpty?'附近没有可识别的导航目标，请先扫描':
+      terms.join('；'),urgent:true);
+  }
+  static const _guideText=<String>[
+    '第一课：这是听觉优先的双路 MOBA。敌我位置不靠屏幕地图猜测，先按声波扫描，再根据方位和距离判断目标。',
+    '第二课：点击前进、后退或左右移动会开始持续移动，再次点击相同方向或按停止移动即可停下。转向每次三十度。',
+    '第三课：声波可以在前方一百二十度探测九米。墙体会反射声波并阻挡墙后单位，左中右可由声像和方向语音辨别。',
+    '第四课：技能一是角色专属攻击或治疗，技能二回复生命，技能三是终极技。技能有冷却。普通攻击必须先发现目标，或与敌人发生近距离接触。',
+    '第五课：与队友推动日线和月线兵线，摧毁至少一座敌方防御塔，再攻击敌方基地。祭坛需要五秒控制。可随时查询战况和空间导航。祝你好运。',
+  ];
+  Future<void> guide() async {
+    if(!audio.ready) {
+      try{await audio.initialize();}
+      catch(_){report('语音功能初始化失败，教程文字仍可使用');}
+    }
+    if(!mounted)return;
+    final index=guideStep;
+    guideStep=(guideStep+1)%_guideText.length;
+    report('新手引导第'+(index+1).toString()+'课：'+_guideText[index],
+      urgent:true);
+  }
+  String skillLabel(int slot){
+    final role=(map(frame?['me'])?['hero']??hero).toString();
+    if(slot==1)return role=='harmonia'?'治疗音律':
+      role=='guardian'?'神盾穿刺':'共鸣音矢';
+    if(slot==2)return role=='guardian'?'神盾坚守':'自愈防护';
+    return role=='harmonia'?'团队共鸣治疗':'回声风暴';
   }
   Widget action(String label,VoidCallback onClick,{String? hint,bool prominent=false}){
     final child=prominent
@@ -212,6 +418,14 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       const SizedBox(height:12),
       FilledButton.icon(onPressed:connecting?null:joinRoom,
         icon:const Icon(Icons.wifi),label:Text(connecting?'连接中':'加入 / 重连')),
+      OutlinedButton.icon(onPressed:connecting?null:(){
+        room.text='quick';joinRoom();
+      },icon:const Icon(Icons.groups),
+        label:const Text('快速匹配 3v3（凑齐六人再开始）')),
+      TextButton.icon(onPressed:guide,icon:const Icon(Icons.hearing),
+        label:const Text('新手语音引导（共五课）')),
+      TextButton.icon(onPressed:openAudioLab,icon:const Icon(Icons.tune),
+        label:const Text('音频设置与声音图鉴')),
       Semantics(liveRegion:true,child:Text(notice)),
       if(audioError)const Text('警告：音频未正常加载，不适合进行听觉无障碍验收。',
           style:TextStyle(color:Colors.amber)),
@@ -226,6 +440,10 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         maxLines:2,overflow:TextOverflow.ellipsis)),
       IconButton(tooltip:'播报战况',onPressed:statusReport,
         icon:const Icon(Icons.record_voice_over)),
+      IconButton(tooltip:'下一条新手语音引导',onPressed:guide,
+        icon:const Icon(Icons.help_outline)),
+      IconButton(tooltip:'音频设置与声音图鉴',
+        onPressed:openAudioLab,icon:const Icon(Icons.tune)),
       IconButton(tooltip:audio.speechEnabled?'关闭语音':'开启语音',
         onPressed:()=>setState(()=>audio.speechEnabled=!audio.speechEnabled),
         icon:Icon(audio.speechEnabled?Icons.voice_over_off:Icons.spatial_audio)),
@@ -233,6 +451,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         onPressed:()=>setState(()=>audio.muted=!audio.muted),
         icon:Icon(audio.muted?Icons.volume_off:Icons.volume_up)),
       TextButton(onPressed:(){
+        stopMovement();
         unawaited(socket?.sink.close());
         setState(()=>connected=false);
       },child:const Text('退出')),
@@ -241,6 +460,26 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       FilledButton(onPressed:(){
         setState(()=>prepared=true);send('ready');
       },child:const Text('准备对战')),
+    if(frame?['phase']=='finished')
+      SizedBox(height:116,child:Semantics(
+        label:'本局成绩排行榜',
+        child:ListView.builder(
+          itemCount:maps(frame?['scoreboard']).length,
+          itemBuilder:(context,index){
+            final p=maps(frame?['scoreboard'])[index];
+            final label=(p['team']=='blue'?'蓝方 ':'红方 ')+
+              (p['name']??'玩家').toString()+
+              '，击杀'+(p['kills']??0).toString()+
+              '，阵亡'+(p['deaths']??0).toString()+
+              '，等级'+(p['level']??1).toString();
+            return Semantics(label:label,child:ListTile(
+              dense:true,title:Text(label,
+                maxLines:1,overflow:TextOverflow.ellipsis),
+              leading:const Icon(Icons.emoji_events),
+            ));
+          },
+        ),
+      )),
     Expanded(child:LayoutBuilder(builder:(context,layout){
       final arena=Semantics(label:'战术地图，敌方英雄仅显示最后一次合法探测位置',
         child:CustomPaint(painter:OnlineArenaPainter(frame),child:const SizedBox.expand()));
@@ -249,14 +488,16 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           SizedBox(width:205,child:SingleChildScrollView(child:Column(
             crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             action('战况 I',statusReport),
+            action('方位导航 N',spatialReport),
             action('购买 B',()=>send('buy')),
             action('团队信号',()=>send('ping')),
-            action('前进 W',()=>send('move',{'forward':1,'strafe':0})),
-            action('后退 S',()=>send('move',{'forward':-1,'strafe':0})),
-            action('左移 A',()=>send('move',{'forward':0,'strafe':-1})),
-            action('右移 D',()=>send('move',{'forward':0,'strafe':1})),
+            action(moving=='前进'?'停止前进 W':'前进 W',()=>toggleMovement('前进',1,0)),
+            action(moving=='后退'?'停止后退 S':'后退 S',()=>toggleMovement('后退',-1,0)),
+            action(moving=='左移'?'停止左移 A':'左移 A',()=>toggleMovement('左移',0,-1)),
+            action(moving=='右移'?'停止右移 D':'右移 D',()=>toggleMovement('右移',0,1)),
             action('左转 Q',()=>send('rotate',{'steps':-1})),
             action('右转 E',()=>send('rotate',{'steps':1})),
+            action('停止移动',()=>stopMovement(announce:true)),
           ]))),
           Expanded(child:arena),
           SizedBox(width:185,child:SingleChildScrollView(child:Column(
@@ -264,9 +505,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
             action('声波探测 Space',()=>send('scan'),
               hint:'墙体遮挡后方敌人，120度声波扇区',prominent:true),
             action('普攻 J',()=>send('attack')),
-            action('技能一 K',()=>send('skill',{'slot':1})),
-            action('技能二 L',()=>send('skill',{'slot':2})),
-            action('终极技 O',()=>send('skill',{'slot':3})),
+            action(skillLabel(1)+' K',()=>send('skill',{'slot':1}),hint:cooldownHint(1)),
+            action(skillLabel(2)+' L',()=>send('skill',{'slot':2}),hint:cooldownHint(2)),
+            action(skillLabel(3)+' O',()=>send('skill',{'slot':3}),hint:cooldownHint(3)),
           ]))),
         ]);
       }
@@ -274,19 +515,21 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         SizedBox(height:180,child:arena),
         Row(children:[
           Expanded(child:Column(children:[
-            action('前进',()=>send('move',{'forward':1,'strafe':0})),
-            action('后退',()=>send('move',{'forward':-1,'strafe':0})),
-            action('左移',()=>send('move',{'forward':0,'strafe':-1})),
-            action('右移',()=>send('move',{'forward':0,'strafe':1})),
+            action(moving=='前进'?'停止前进':'前进',()=>toggleMovement('前进',1,0)),
+            action(moving=='后退'?'停止后退':'后退',()=>toggleMovement('后退',-1,0)),
+            action(moving=='左移'?'停止左移':'左移',()=>toggleMovement('左移',0,-1)),
+            action(moving=='右移'?'停止右移':'右移',()=>toggleMovement('右移',0,1)),
             action('左转',()=>send('rotate',{'steps':-1})),
             action('右转',()=>send('rotate',{'steps':1})),
+            action('停止移动',()=>stopMovement(announce:true)),
           ])),
           Expanded(child:Column(children:[
             action('声波探测',()=>send('scan'),prominent:true),
             action('普攻',()=>send('attack')),
-            action('技能一',()=>send('skill',{'slot':1})),
-            action('技能二',()=>send('skill',{'slot':2})),
-            action('终极技',()=>send('skill',{'slot':3})),
+            action(skillLabel(1),()=>send('skill',{'slot':1}),hint:cooldownHint(1)),
+            action(skillLabel(2),()=>send('skill',{'slot':2}),hint:cooldownHint(2)),
+            action(skillLabel(3),()=>send('skill',{'slot':3}),hint:cooldownHint(3)),
+            action('方位导航',spatialReport),
             action('装备购买',()=>send('buy')),
           ])),
         ]),
@@ -298,10 +541,10 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   KeyEventResult key(FocusNode node,KeyEvent event){
     if(event is! KeyDownEvent || !connected)return KeyEventResult.ignored;
     final k=event.logicalKey;
-    if(k==LogicalKeyboardKey.keyW)send('move',{'forward':1,'strafe':0});
-    else if(k==LogicalKeyboardKey.keyS)send('move',{'forward':-1,'strafe':0});
-    else if(k==LogicalKeyboardKey.keyA)send('move',{'forward':0,'strafe':-1});
-    else if(k==LogicalKeyboardKey.keyD)send('move',{'forward':0,'strafe':1});
+    if(k==LogicalKeyboardKey.keyW)toggleMovement('前进',1,0);
+    else if(k==LogicalKeyboardKey.keyS)toggleMovement('后退',-1,0);
+    else if(k==LogicalKeyboardKey.keyA)toggleMovement('左移',0,-1);
+    else if(k==LogicalKeyboardKey.keyD)toggleMovement('右移',0,1);
     else if(k==LogicalKeyboardKey.keyQ)send('rotate',{'steps':-1});
     else if(k==LogicalKeyboardKey.keyE)send('rotate',{'steps':1});
     else if(k==LogicalKeyboardKey.space)send('scan');
@@ -310,7 +553,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     else if(k==LogicalKeyboardKey.keyL)send('skill',{'slot':2});
     else if(k==LogicalKeyboardKey.keyO)send('skill',{'slot':3});
     else if(k==LogicalKeyboardKey.keyI)statusReport();
+    else if(k==LogicalKeyboardKey.keyN)spatialReport();
     else if(k==LogicalKeyboardKey.keyB)send('buy');
+    else if(k==LogicalKeyboardKey.escape)stopMovement(announce:true);
     else return KeyEventResult.ignored;
     return KeyEventResult.handled;
   }
@@ -372,7 +617,11 @@ class OnlineArenaPainter extends CustomPainter {
         paintUnit(canvas,obj,const Color(0xFF5FC7FF),radius:.37);
       }
       for(final obj in objects(frame?['enemies'])){
-        paintUnit(canvas,obj,const Color(0xFFF79A86),radius:.37,enemy:true);
+        final observed=(obj['seen_at'] as num?)?.toInt()??0;
+        final now=(frame?['tick'] as num?)?.toInt()??0;
+        paintUnit(canvas,obj,now-observed>12?
+          const Color(0xFF777F89):const Color(0xFFF79A86),
+          radius:.37,enemy:true);
       }
       paintUnit(canvas,me,Colors.white,radius:.47);
       final pos=mapped(me['pos']);

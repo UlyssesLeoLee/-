@@ -7,6 +7,8 @@ services:
     restart: unless-stopped
     environment:
       ECHO_PORT: 3000
+      # Bind container interface for Docker NAT; host exposure stays localhost only.
+      ECHO_HOST: 0.0.0.0
     read_only: true
     security_opt:
       - no-new-privileges:true

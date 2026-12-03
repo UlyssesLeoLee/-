@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'audio/game_audio.dart';
+import 'game/missions.dart';
 import 'online/online_battle.dart';
 import 'game/geometry.dart';
 import 'game/world.dart';
@@ -41,6 +42,7 @@ class BattleScreen extends StatefulWidget {
 
 class _BattleScreenState extends State<BattleScreen> {
   GameWorld world = GameWorld();
+  TrainingMissions missions=TrainingMissions();
   final GameAudio sound = GameAudio();
   Timer? ticker;
   bool started = false, preparing = false, audioFailed = false;
@@ -49,6 +51,8 @@ class _BattleScreenState extends State<BattleScreen> {
   String notice = '点击“开始训练”，体验双线 MOBA 与声波遮挡。';
   final List<String> history = [];
   final Set<String> knownEnemies = {};
+  final List<String> selectableTargets=[];
+  int selectedTarget=-1;
   final Map<String, double> seenAt = {};
 
   @override
@@ -61,6 +65,8 @@ class _BattleScreenState extends State<BattleScreen> {
           (e) => world.time - e.value > 3.5).map((e) => e.key).toList();
       for (final key in expired) {
         knownEnemies.remove(key);
+        selectableTargets.remove(key);
+        if(selectedTarget>=selectableTargets.length)selectedTarget=-1;
         seenAt.remove(key);
       }
       final events = world.drainEvents();
@@ -77,8 +83,13 @@ class _BattleScreenState extends State<BattleScreen> {
     super.dispose();
   }
 
+  void _missionCompletedStage(){
+    sound.play('levelup');
+    _note(missions.prompt,speech:true);
+  }
   void _event(GameEvent event) {
     sound.play(event.cue);
+    if(missions.onEvent(event.cue,message:event.message))_missionCompletedStage();
     if (event.priority <= 1) {
       _note(event.message, speech: event.priority == 0);
       if (event.priority == 0) HapticFeedback.heavyImpact();
@@ -118,8 +129,10 @@ class _BattleScreenState extends State<BattleScreen> {
     sound.cancelSpeech();
     setState(() {
       world = GameWorld();
+      missions=TrainingMissions();
       lastScanTime = -999;
       knownEnemies.clear();
+      selectableTargets.clear();selectedTarget=-1;
       seenAt.clear();
       history.clear();
       started = false;
@@ -137,6 +150,7 @@ class _BattleScreenState extends State<BattleScreen> {
       HapticFeedback.mediumImpact();
     } else {
       sound.play('step', gain: .28);
+      if(missions.onMove())_missionCompletedStage();
       setState(() {});
     }
   }
@@ -162,10 +176,15 @@ class _BattleScreenState extends State<BattleScreen> {
     sound.cancelSpeech();
     sound.play('pulse');
     HapticFeedback.lightImpact();
+    selectableTargets.clear();selectedTarget=-1;
     for (final hit in echoes) {
       if (hit.kind != 'wall') {
         knownEnemies.add(hit.id);
         seenAt[hit.id] = world.time;
+        if(world.actors.any((a)=>a.id==hit.id&&
+            a.side==Side.red&&a.alive)){
+          selectableTargets.add(hit.id);
+        }
       }
       Future.delayed(Duration(milliseconds: hit.delayMs), () {
         if (!mounted || current != scanEpoch || !started) return;
@@ -178,6 +197,7 @@ class _BattleScreenState extends State<BattleScreen> {
       ? '前方没有获得直接回声'
       : '回声：' + echoes.take(6).map((h) => h.speech).join('；');
     _note(message);
+    if(missions.onScan(echoes.isNotEmpty))_missionCompletedStage();
     Future.delayed(const Duration(milliseconds: 1150), () {
       if (mounted && current == scanEpoch) {
         unawaited(sound.speak(message));
@@ -186,22 +206,47 @@ class _BattleScreenState extends State<BattleScreen> {
     setState(() {});
   }
 
+  void _focusTarget(){
+    selectableTargets.removeWhere((id)=>!knownEnemies.contains(id)||
+        !world.actors.any((a)=>a.id==id&&a.alive));
+    if(selectableTargets.isEmpty){
+      _note('还没有可锁定的敌方目标，请主动声波探测。',speech:true);
+      return;
+    }
+    selectedTarget=(selectedTarget+1)%selectableTargets.length;
+    final id=selectableTargets[selectedTarget];
+    final actor=world.actors.firstWhere((a)=>a.id==id);
+    final delta=actor.pos-world.player.pos;
+    final heading=math.atan2(delta.y,delta.x)-world.heading;
+    final relative=math.atan2(math.sin(heading),math.cos(heading));
+    final direction=relative< -math.pi/6?'左前方':
+      relative>math.pi/6?'右前方':'正前方';
+    sound.play('focus');
+    _note('已锁定'+actor.label+'，'+direction+'，距离'+
+        delta.length.toStringAsFixed(1)+'米。',speech:true);
+  }
+  String? get _activeTarget=>selectedTarget>=0&&
+    selectedTarget<selectableTargets.length?
+    selectableTargets[selectedTarget]:null;
   void _attack() {
     if (!started || world.finished) return;
-    final result = world.attack();
+    final result = world.attack(known:knownEnemies,targetId:_activeTarget);
     for (final event in result.events) { _event(event); }
     for (final event in world.drainEvents()) { _event(event); }
     _note(result.reason);
+    if(result.succeeded&&missions.onSuccessfulAttack())_missionCompletedStage();
     if (!result.succeeded) sound.play('miss');
     setState(() {});
   }
 
   void _skill(int slot) {
     if (!started || world.finished) return;
-    final result = world.cast(slot);
+    final result = world.cast(slot,known:knownEnemies,
+        targetId:slot==1?_activeTarget:null);
     for (final event in result.events) { _event(event); }
     for (final event in world.drainEvents()) { _event(event); }
     _note(result.reason);
+    if(result.succeeded&&slot!=2&&missions.onSuccessfulAttack())_missionCompletedStage();
     if (!result.succeeded) sound.play('cooldown');
     setState(() {});
   }
@@ -210,6 +255,11 @@ class _BattleScreenState extends State<BattleScreen> {
     if (!started || !world.playerAlive || world.finished) return;
     if (world.player.pos.x > 4.4) {
       _note('请返回己方基地附近购买装备。');
+      sound.play('ui_cancel');
+      return;
+    }
+    if (world.attackBonus >= 18) {
+      _note('战弦强化已达到三次购买上限，继续推进兵线。',speech:true);
       sound.play('ui_cancel');
       return;
     }
@@ -226,6 +276,7 @@ class _BattleScreenState extends State<BattleScreen> {
 
   void _report() {
     final text = world.status +
+      '。当前训练目标：'+missions.prompt+
       '。已知敌人' + knownEnemies.where((id) =>
         world.actors.any((a) => a.id == id && a.side == Side.red && a.alive)
       ).length.toString() + '个。';
@@ -234,6 +285,7 @@ class _BattleScreenState extends State<BattleScreen> {
   }
 
 
+  void _readMission(){_note(missions.prompt,speech:true);}
   void _audioLab() {
     if (!sound.ready) {
       _note('请先点击开始训练以加载全部51种音效。');
@@ -293,7 +345,7 @@ class _BattleScreenState extends State<BattleScreen> {
         '技能二：谐振护盾，恢复35生命，10秒冷却。\n'
         '技能三：回声风暴，范围伤害，18秒冷却。\n\n'
         '祭坛：中央区域持续站立5秒可获得40秒兵线强化；敌方英雄附近会阻止占领。\n\n'
-        '装备：回基地并积累60金币，可购买一次战弦强化，提升普攻伤害。\n\n'
+        '装备：回基地并积累60金币，可购买战弦强化，每次加6伤害，最多购买三次。\n\n'
         '键盘：W/S前后，A/D平移，Q/E旋转，空格扫描，J普通攻击，K/L/O三个技能，I战况，B装备。\n\n'
         '读屏：使用系统标准焦点导航和双击激活按钮；不要关闭TalkBack/VoiceOver。'
       )),
@@ -312,6 +364,7 @@ class _BattleScreenState extends State<BattleScreen> {
     else if (key == LogicalKeyboardKey.keyQ) _turn(-1);
     else if (key == LogicalKeyboardKey.keyE) _turn(1);
     else if (key == LogicalKeyboardKey.space) _scan();
+    else if (key == LogicalKeyboardKey.keyF) _focusTarget();
     else if (key == LogicalKeyboardKey.keyJ) _attack();
     else if (key == LogicalKeyboardKey.keyK) _skill(1);
     else if (key == LogicalKeyboardKey.keyL) _skill(2);
@@ -363,6 +416,7 @@ class _BattleScreenState extends State<BattleScreen> {
       const SizedBox(height: 8),
       _button('声波探测', Icons.radar, _scan,
           hint: '主动扫描120度扇形，遇墙壁将阻断后方回声', primary: true),
+      _button('切换声波目标 F', Icons.center_focus_strong, _focusTarget),
       _button('普通攻击 J', Icons.my_location, _attack),
       _button('音矢 K', Icons.bolt, () => _skill(1),
           hint: '远程精准攻击，4秒冷却'),
@@ -445,6 +499,8 @@ class _BattleScreenState extends State<BattleScreen> {
               label: Text(preparing ? '正在加载原创音频…' : '开始训练 · 开启声音')),
             const SizedBox(height: 6),
           ],
+          if(started && !missions.completed) Semantics(liveRegion:true,
+            label:'当前训练目标',child:Text(missions.prompt,maxLines:2)),
           if (audioFailed) const Text('音频加载失败：本次不能验证听觉可玩性',
               style: TextStyle(color: Colors.amber)),
           Expanded(child: LayoutBuilder(builder: (context, constraints) {
@@ -455,6 +511,7 @@ class _BattleScreenState extends State<BattleScreen> {
                   SizedBox(height: 230, child: _arena()),
                   _navigation(), _abilities(),
                   _button('战况 I', Icons.speaker_notes, _report),
+                  _button('训练目标', Icons.flag, _readMission),
                   _button('装备 B', Icons.shopping_bag, _buy),
                 ]),
               );
@@ -465,6 +522,7 @@ class _BattleScreenState extends State<BattleScreen> {
                   Column(children: [
                     _navigation(),
                     _button('战况 I', Icons.speaker_notes, _report),
+                    _button('训练目标', Icons.flag, _readMission),
                     _button('装备 B', Icons.shopping_bag, _buy),
                   ]))),
                 const SizedBox(width: 10),

@@ -2,25 +2,27 @@
 //! Room admission is capped at 3 players per team. Not a public production identity service.
 use axum::{
     extract::{State, ws::{Message, WebSocket, WebSocketUpgrade}},
-    http::StatusCode,
+    http::{StatusCode, HeaderMap, header},
     response::IntoResponse,
     routing::get,
     Json, Router,
 };
-use echo_front_authority::online::{Arena, Command};
+use echo_front_authority::online::{Arena, Command, MatchPhase};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, net::SocketAddr, sync::{
     Arc, atomic::{AtomicU64, Ordering},
 }};
-use tokio::{net::TcpListener, sync::Mutex, time::{self, Duration}};
+use tokio::{net::TcpListener, sync::{Mutex, Semaphore}, time::{self, Duration}};
+use std::time::Instant;
 use uuid::Uuid;
 
 #[derive(Clone)]
 struct ServerState {
     rooms:Arc<Mutex<BTreeMap<String,RoomSlot>>>,
     ids:Arc<AtomicU64>,
+    slots:Arc<Semaphore>,
 }
 struct RoomSlot { arena:Arc<Mutex<Arena>>, idle:u32 }
 #[derive(Deserialize,Debug)]
@@ -29,7 +31,7 @@ enum ClientMessage {
     Join{name:String,room:String,hero:String,resume_token:Option<String>},
     Ready{seq:u64},Move{seq:u64,forward:f64,strafe:f64},
     Rotate{seq:u64,steps:i32},Scan{seq:u64},
-    Attack{seq:u64},Skill{seq:u64,slot:usize},
+    Attack{seq:u64,target_id:Option<u64>},Skill{seq:u64,slot:usize},
     Buy{seq:u64},Ping{seq:u64},
 }
 fn validate_room(room:&str)->Option<String>{
@@ -48,16 +50,30 @@ fn parse_command(message:ClientMessage)->Option<(u64,Command)>{
         ClientMessage::Move{seq,forward,strafe}=>Some((seq,Command::Move{forward,strafe})),
         ClientMessage::Rotate{seq,steps}=>Some((seq,Command::Rotate{steps})),
         ClientMessage::Scan{seq}=>Some((seq,Command::Scan)),
-        ClientMessage::Attack{seq}=>Some((seq,Command::Attack)),
+        ClientMessage::Attack{seq,target_id}=>Some((seq,
+            match target_id{Some(id)=>Command::AttackTarget{target:id},None=>Command::Attack})),
         ClientMessage::Skill{seq,slot}=>Some((seq,Command::Skill{slot})),
         ClientMessage::Buy{seq}=>Some((seq,Command::Buy)),
         ClientMessage::Ping{seq}=>Some((seq,Command::Ping)),
         ClientMessage::Join{..}=>None,
     }
 }
-async fn ws_handler(ws:WebSocketUpgrade, State(state):State<ServerState>)
-    ->impl IntoResponse {
-    ws.max_message_size(4096).on_upgrade(move|stream|connection(stream,state))
+async fn ws_handler(ws:WebSocketUpgrade, State(state):State<ServerState>,
+                    headers:HeaderMap)->Result<impl IntoResponse,StatusCode> {
+    // Browsers must be explicitly allowlisted. Native clients typically omit Origin.
+    if let Some(origin)=headers.get(header::ORIGIN) {
+        let origin=origin.to_str().map_err(|_|StatusCode::FORBIDDEN)?;
+        let allowed=std::env::var("ECHO_ALLOWED_ORIGINS").unwrap_or_default();
+        if !allowed.split(',').any(|entry|!entry.is_empty()&&entry.trim()==origin){
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    let permit=state.slots.clone().try_acquire_owned()
+        .map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(ws.max_message_size(4096).on_upgrade(move|stream|async move{
+        let _permit=permit;
+        connection(stream,state).await;
+    }))
 }
 async fn send_json(write:&mut futures_util::stream::SplitSink<WebSocket,Message>,
                     obj:Value)->Result<(),()> {
@@ -80,22 +96,43 @@ async fn connection(stream:WebSocket,state:ServerState){
         let _=send_json(&mut write,json!({"type":"error",
             "message":"首条消息必须为 join"})).await;return;
     };
-    let Some(room)=validate_room(&room) else {
+    let Some(requested)=validate_room(&room) else {
         let _=send_json(&mut write,json!({"type":"error",
             "message":"房间号必须为3至28位字母、数字、短横线或下划线"})).await;
         return;
     };
-    let arena={
+    let candidate={
         let mut rooms=state.rooms.lock().await;
-        if !rooms.contains_key(&room)&&rooms.len()>=128 {
+        let mut actual_room=requested.clone();
+        if requested=="quick"{
+            for (name,slot) in rooms.iter(){
+                if !name.starts_with("quick-"){continue;}
+                let match_state=slot.arena.lock().await;
+                if match_state.phase==MatchPhase::Waiting &&
+                    match_state.players.len()<6 &&
+                    match_state.players.values().all(|p|p.connected){
+                    actual_room=name.clone();
+                    break;
+                }
+            }
+            if actual_room=="quick" {
+                actual_room=format!("quick-{}",Uuid::new_v4().simple()
+                    .to_string().chars().take(12).collect::<String>());
+            }
+        }
+        if !rooms.contains_key(&actual_room)&&rooms.len()>=128{
             None
-        } else {
-            Some(rooms.entry(room.clone()).or_insert_with(||RoomSlot{
-                arena:Arc::new(Mutex::new(Arena::new())),idle:0
-            }).arena.clone())
+        }else{
+            let is_fast=actual_room.starts_with("quick-");
+            let arena=rooms.entry(actual_room.clone()).or_insert_with(||RoomSlot{
+                arena:Arc::new(Mutex::new(if is_fast{
+                    Arena::for_full_team_queue()
+                }else{Arena::new()})),idle:0
+            }).arena.clone();
+            Some((actual_room,arena))
         }
     };
-    let Some(arena)=arena else {
+    let Some((room,arena))=candidate else {
         let _=send_json(&mut write,json!({"type":"error",
             "message":"房间已达到开发服务器容量上限"})).await;
         return;
@@ -123,6 +160,9 @@ async fn connection(stream:WebSocket,state:ServerState){
         "message":"已进入共鸣战线，选择准备后等待对手"
     })).await.is_err(){arena.lock().await.leave(id);return;}
     let mut next=time::interval(Duration::from_millis(200));
+    let mut command_window=Instant::now();
+    let mut command_count=0u32;
+    let mut abuse=0u32;
     loop{
         tokio::select!{
             item=read.next()=>{
@@ -143,11 +183,23 @@ async fn connection(stream:WebSocket,state:ServerState){
                         "message":"本连接已经加入房间，不可重复 join"})).await.is_err(){break;}
                     continue;
                 };
+                let is_scan=matches!(cmd,Command::Scan);
+                if command_window.elapsed()>=Duration::from_secs(1){
+                    command_window=Instant::now();command_count=0;abuse=0;
+                }
+                command_count+=1;
+                if command_count>24 {
+                    abuse+=1;
+                    if abuse>10 {break;}
+                    if send_json(&mut write,json!({"type":"error",
+                        "message":"操作频率过高，请降低请求速度"})).await.is_err(){break;}
+                    continue;
+                }
                 let result={arena.lock().await.command(id,seq,cmd)};
                 match result{
                     Ok(echoes)=>{
-                        if !echoes.is_empty()&&send_json(&mut write,
-                            json!({"type":"echoes","returns":echoes})).await.is_err(){break;}
+                        if is_scan&&send_json(&mut write,
+                            json!({"type":"echoes","seq":seq,"returns":echoes})).await.is_err(){break;}
                     }
                     Err(err)=>{
                         if send_json(&mut write,json!({"type":"error",
@@ -181,6 +233,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let state=ServerState{
         rooms:Arc::new(Mutex::new(BTreeMap::new())),
         ids:Arc::new(AtomicU64::new(1)),
+        slots:Arc::new(Semaphore::new(512)),
     };
     // A single 20Hz ticker owns all room mutations. Empty rooms expire after 10min.
     let update=state.clone();
@@ -207,9 +260,10 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
         })))}))
         .route("/ws",get(ws_handler))
         .with_state(state);
-    let address=SocketAddr::from(([0,0,0,0],port));
+    let host=std::env::var("ECHO_HOST").unwrap_or_else(|_|"127.0.0.1".into());
+    let address:SocketAddr=format!("{host}:{port}").parse()?;
     let listener=TcpListener::bind(address).await?;
-    println!("ECHO FRONT guest game server on {address}; use WSS proxy in public deployments.");
+    println!("ECHO FRONT guest server on {address}; for LAN use ECHO_HOST=0.0.0.0; never expose directly to internet.");
     axum::serve(listener,app).await?;
     Ok(())
 }

@@ -125,12 +125,21 @@ class GameWorld {
     pending.add(const GameEvent('wave', '新一波兵线抵达双路'));
   }
 
-  Actor? _nearestEnemy(Actor attacker, {double? maximum}) {
+  Actor? _nearestEnemy(Actor attacker, {
+      double? maximum, Set<String> known = const {}, String? selectedId}) {
     final maxD = maximum ?? attacker.range;
     final candidates = living.where((a) {
       if (a.side == attacker.side || a.side == Side.neutral) return false;
       if (a.pos.distanceTo(attacker.pos) > maxD) return false;
       if (!acoustic.lineOfSight(attacker.pos, a.pos)) return false;
+      // Offline player uses the same acoustic perception limit as the
+      // Rust authority. AI actors remain autonomous and have normal senses.
+      if (attacker.id == 'player') {
+        if (selectedId != null && a.id != selectedId) return false;
+        if ((a.role == Role.hero || a.role == Role.creep) &&
+            a.pos.distanceTo(attacker.pos) > 1.1 &&
+            !known.contains(a.id)) return false;
+      }
       if (attacker.role == Role.creep &&
           a.role == Role.core && _enemyTowerAlive(attacker.side, attacker.lane)) {
         return false;
@@ -195,27 +204,27 @@ class GameWorld {
     }
   }
 
-  CastResult attack() {
+  CastResult attack({Set<String> known = const {}, String? targetId}) {
     if (!playerAlive || finished) {
       return const CastResult(false, '无法攻击', []);
     }
     if (player.cooldown > 0) {
       return const CastResult(false, '普通攻击尚未就绪', []);
     }
-    final target = _nearestEnemy(player);
+    final target = _nearestEnemy(player,known:known,selectedId:targetId);
+    player.cooldown = player.interval; // A miss also has an action cost.
     if (target == null) {
       return const CastResult(false, '附近没有无遮挡目标', [
         GameEvent('miss', '攻击落空'),
       ]);
     }
-    player.cooldown = player.interval;
     _damage(target, player.damage + attackBonus, byPlayer: true);
     return CastResult(true, '攻击命中' + target.label, [
       const GameEvent('attack', '发射普通攻击'),
     ]);
   }
 
-  CastResult cast(int slot) {
+  CastResult cast(int slot, {Set<String> known = const {}, String? targetId}) {
     if (!playerAlive || finished) return const CastResult(false, '无法释放技能', []);
     if ((cooldowns[slot] ?? 0) > 0) {
       return CastResult(false, '技能仍在冷却', [
@@ -223,11 +232,14 @@ class GameWorld {
       ]);
     }
     if (slot == 1) {
-      final target = _nearestEnemy(player, maximum: 5);
+      final target = _nearestEnemy(player, maximum: 5,
+          known: known, selectedId: targetId);
+      cooldowns[1] = 4; // Missed skills still consume cooldown.
       if (target == null) {
-        return const CastResult(false, '音矢射程内没有无遮挡目标', []);
+        return const CastResult(false, '音矢射出，但没有命中已发现的目标', [
+          GameEvent('miss', '音矢攻击落空'),
+        ]);
       }
-      cooldowns[1] = 4;
       _damage(target, 34, byPlayer: true);
       return const CastResult(true, '穿透音矢已释放', [
         GameEvent('skill_arrow', '穿透音矢'),
@@ -246,8 +258,11 @@ class GameWorld {
           a.pos.distanceTo(player.pos) <= 4.2 &&
           acoustic.lineOfSight(player.pos, a.pos) &&
           !(a.role == Role.core && _enemyTowersRemain(player.side))).toList();
-      if (targets.isEmpty) return const CastResult(false, '风暴范围内没有目标', []);
       cooldowns[3] = 18;
+      if (targets.isEmpty) return const CastResult(true,
+        '回声风暴已经释放，附近没有可以命中的目标', [
+        GameEvent('skill_storm', '风暴释放但未命中'),
+      ]);
       for (final target in targets) { _damage(target, 43, byPlayer: true); }
       return const CastResult(true, '回声风暴命中目标', [
         GameEvent('skill_storm', '释放回声风暴', priority: 1),

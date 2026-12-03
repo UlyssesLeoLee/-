@@ -2,6 +2,19 @@
 
 **Audio-first MOBA for blind and low-vision players.** Flutter online guest 3v3 rooms + offline training, original acoustic cues and a server-authoritative Rust simulation.
 
+## V0.4: red-team hardening + audio-first playable beta
+
+- **Six-player quick queue**: choose `快速匹配 3v3`; server routes six guests into one room, balances 3-versus-3, and waits for everyone to ready. Direct room codes still allow 1v1 playtesting.
+- **Fair sonar**: every scan, including empty air, produces a response; acoustic events are prioritized before visibility is granted. Heroes behind walls stay hidden. Attacking without detection is not a free radar, and missed attacks consume cooldown.
+- **Manual tactical target lock**: scan, select a detected unit using `F` / `切换锁定目标`, then use `J` / basic attack. All selected IDs, line-of-sight and range are revalidated by the Rust authority.
+- **Screen-reader first**: talk-to-move / tap-to-stop navigation, immediate pulse, spoken spatial directions and stale target ages, team-only pings, critical core/tower alarms, a five-step in-room spoken tutorial and six-level guided offline missions.
+- **Sound accessibility controls**: 51 original cues in an in-game listening gallery; adjustable master audio and speech rate, default speech-on with TalkBack/VoiceOver semantics. The sounds still need professional human identification testing.
+- **Deterministic battle end**: win/lose/tie without blue-side bias, results include public kills/deaths/level, cooldown data included in filtered server frame, creep and abandoned waiting-seat lifecycle capped.
+- **Network safety for playtests**: default localhost binding, explicit opt-in for LAN, browser Origin allowlist, 512-session global ceiling and 24 commands/sec per socket. It is not hardened for open internet production.
+- **Automated red-team gates**: six-client real WebSocket queue/ready/start/sonar and reconnection, Rust tests for radar exploit, obstruction, last-seen precision, full match objective loop, tie, team privacy and memory limits, Flutter widget tests, WAV validation, Android/Web/Linux builds.
+
+See [V0.4 red-team acceptance gate](docs/V0.4_acceptance.md) for checked scope and the non-negotiable real-blind-device release blockers.
+
 ## V0.3: locally hosted online matches
 
 The **联机大厅** button on the existing Flutter home screen now opens a full online lobby: enter a WebSocket server URL and room code, select one of three hero roles, join as a guest, press Ready, and play a server-driven 1v1–3v3 tactical MOBA (two lanes, active sonar, wall occlusion, minions, towers, health, leveling, shop, altar, base win). Run `cargo run --manifest-path server/Cargo.toml --bin echo-front-server` to serve `ws://127.0.0.1:3000/ws`. Android emulator uses `ws://10.0.2.2:3000/ws`; phones require a reachable LAN host or a properly secured WSS endpoint. See [online guide](docs/online_setup.md).
@@ -25,6 +38,7 @@ Requires Python 3.10+ and a supported Flutter SDK (Dart >=3.11).
 python3 tools/generate_audio.py
 python3 tools/generate_audio.py --check
 flutter create --platforms=android,web --project-name echo_front .
+python3 tools/configure_android_debug.py  # debug APK permits local ws:// only
 flutter pub get
 flutter analyze
 flutter test
@@ -37,7 +51,7 @@ Because platform scaffolding is intentionally generated, this repository keeps a
 
 ### Input map
 
-W/S move forward/back; A/D strafe; Q/E rotate; Space ping; J basic attack; K sonic arrow; L shield; O echo storm; I status report; B upgrade at base. All actions have named on-screen buttons intended for TalkBack and VoiceOver standard focus navigation.
+In online mode W/S toggle forward/back movement, A/D toggle strafe; press again or Escape to stop; Q/E rotate; Space sonar; F lock target; J basic attack; K sonic arrow; L shield; O echo storm; I status report; B upgrade at base. All actions have named on-screen buttons intended for TalkBack and VoiceOver standard focus navigation.
 
 ### Docs
 

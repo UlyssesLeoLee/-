@@ -108,10 +108,15 @@ def main(port):
         b.send({"type": "ready", "seq": 1})
         a.until("frame", lambda p: p["data"]["phase"] == "fighting")
         b.until("frame", lambda p: p["data"]["phase"] == "fighting")
-        a.send({"type": "scan", "seq": 2})
-        a.until("echoes")
+        # Turn into an empty forward scan. Empty returns must still be acknowledged.
+        for seq in (2, 3, 4):
+            a.send({"type": "rotate", "seq": seq, "steps": -1})
+        a.send({"type": "scan", "seq": 5})
+        empty = a.until("echoes")
+        assert empty["seq"] == 5
+        assert empty["returns"] == [], "empty sonar must be an explicit acknowledgment"
         # Same seq is not replayable, even though message type differs.
-        a.send({"type": "attack", "seq": 2})
+        a.send({"type": "attack", "seq": 5})
         err = None
         for _ in range(8):
             p = a.recv()
@@ -130,9 +135,39 @@ def main(port):
             new = a2.until("welcome")
             assert new["player_id"] == old_id
             assert new["resume_token"] == token
+            assert new["last_seq"] >= 5
             a2.until("frame")
         finally:
             a2.close()
+        # Full six-player queue is a separate match, never starts prematurely.
+        quick = [Client(port) for _ in range(6)]
+        try:
+            joins = []
+            for index, client in enumerate(quick):
+                client.send({"type": "join", "room": "quick",
+                    "name": "快速玩家"+str(index), "hero": "lyra",
+                    "resume_token": None})
+                joins.append(client.until("welcome"))
+            assert len({item["room"] for item in joins}) == 1, joins
+            assert joins[0]["room"].startswith("quick-"), joins
+            assert sorted(x["team"] for x in joins) == ["blue"]*3+["red"]*3
+            for client in quick[:-1]:
+                client.send({"type": "ready", "seq": 1})
+            waiting = quick[0].until("frame",lambda p:p["data"]["ready_count"]==5)
+            assert waiting["data"]["phase"] == "waiting"
+            assert waiting["data"]["required_players"] == 6
+            quick[-1].send({"type": "ready", "seq": 1})
+            for client in quick:
+                client.until("frame",lambda p:p["data"]["phase"]=="fighting")
+            quick[0].send({"type": "scan", "seq": 2})
+            quick[0].until("echoes")
+            print("PASS: actual six-player quick queue, two teams, all-ready gate, battle sonar")
+        finally:
+            for client in quick:
+                try:
+                    client.close()
+                except OSError:
+                    pass
         print("PASS: WebSocket handshake, teams, ready, battle, sonar, replay rejection, reconnect")
     finally:
         try:
