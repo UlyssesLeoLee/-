@@ -300,7 +300,7 @@ impl Room {
                 continue;
             }
             let distance = viewer.pos.distance(target.pos);
-            if distance > 9.0 || distance < .01 {
+            if distance > 9.0 || distance < 0.01 {
                 continue;
             }
             let heading = (target.pos.y - viewer.pos.y)
