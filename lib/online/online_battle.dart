@@ -364,7 +364,7 @@ class OnlineArenaPainter extends CustomPainter {
       for(final obj in objects(frame?['units'])){
         final friendly=obj['team']==team;
         paintUnit(canvas,obj,friendly?const Color(0xFF5FC7FF):const Color(0xFFF79A86),
-          radius:obj['kind']=='creep'?.18:.37,enemy:!friendly);
+          radius: obj['kind'] == 'creep' ? 0.18 : 0.37,enemy:!friendly);
       }
       for(final obj in objects(frame?['allies'])){
         paintUnit(canvas,obj,const Color(0xFF5FC7FF),radius:.37);
