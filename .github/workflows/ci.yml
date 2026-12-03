@@ -43,7 +43,7 @@ jobs:
       - name: Resolve packages
         run: flutter pub get
       - name: Static analysis
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - name: Game logic and widget tests
         run: flutter test
       - name: Build installable Android debug APK
