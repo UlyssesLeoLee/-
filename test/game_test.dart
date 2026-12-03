@@ -79,6 +79,8 @@ void main() {
     for (final actor in world.actors) {
       if (actor.role == Role.tower && actor.side == Side.red) actor.hp = 0;
     }
+    world.actors.removeWhere((a) => a.side == Side.red && a.role == Role.creep);
+    world.rival.hp = 0;
     world.player.pos = const V2(18.1, 6);
     world.redCore.hp = 10;
     final result = world.cast(1);

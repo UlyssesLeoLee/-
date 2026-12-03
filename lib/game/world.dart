@@ -66,6 +66,7 @@ class GameWorld {
   double time = 0, heading = 0, waveClock = 0, altarCharge = 0,
       buffUntil = 0, respawnAt = -1;
   int wave = 0, gold = 0, experience = 0, level = 1, kills = 0;
+  double attackBonus = 0;
   bool finished = false, won = false;
   final Map<int, double> cooldowns = {1: 0, 2: 0, 3: 0};
   Actor get player => actors.first;
@@ -152,8 +153,8 @@ class GameWorld {
 
   bool _enemyTowerAlive(Side side, int lane) => living.any((a) =>
       a.side != side && a.role == Role.tower && a.lane == lane);
-  bool _enemyTowersRemain(Side side) => living.any((a) =>
-      a.side != side && a.role == Role.tower);
+  bool _enemyTowersRemain(Side side) => living.where((a) =>
+      a.side != side && a.role == Role.tower).length >= 2;
 
   void _damage(Actor target, double amount, {bool byPlayer = false}) {
     if (!target.alive) return;
@@ -208,7 +209,7 @@ class GameWorld {
       ]);
     }
     player.cooldown = player.interval;
-    _damage(target, player.damage, byPlayer: true);
+    _damage(target, player.damage + attackBonus, byPlayer: true);
     return CastResult(true, '攻击命中' + target.label, [
       const GameEvent('attack', '发射普通攻击'),
     ]);
