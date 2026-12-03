@@ -108,10 +108,15 @@ def main(port):
         b.send({"type": "ready", "seq": 1})
         a.until("frame", lambda p: p["data"]["phase"] == "fighting")
         b.until("frame", lambda p: p["data"]["phase"] == "fighting")
-        a.send({"type": "scan", "seq": 2})
-        a.until("echoes")
+        # Turn into an empty forward scan. Empty returns must still be acknowledged.
+        for seq in (2, 3, 4):
+            a.send({"type": "rotate", "seq": seq, "steps": -1})
+        a.send({"type": "scan", "seq": 5})
+        empty = a.until("echoes")
+        assert empty["seq"] == 5
+        assert empty["returns"] == [], "empty sonar must be an explicit acknowledgment"
         # Same seq is not replayable, even though message type differs.
-        a.send({"type": "attack", "seq": 2})
+        a.send({"type": "attack", "seq": 5})
         err = None
         for _ in range(8):
             p = a.recv()
@@ -130,6 +135,7 @@ def main(port):
             new = a2.until("welcome")
             assert new["player_id"] == old_id
             assert new["resume_token"] == token
+            assert new["last_seq"] >= 5
             a2.until("frame")
         finally:
             a2.close()

@@ -211,8 +211,9 @@ impl Arena {
         let blue=self.players.values().filter(|p|p.team=="blue").count();
         let red=self.players.len()-blue;
         let team=if blue<=red {0}else{1};
-        let slot=if team==0 {blue}else{red};
-        if slot>=3 {return Err("房间已满，最多3v3");}
+        let slot=(0..3).find(|slot|!self.players.values().any(|p|
+            p.team_idx()==team&&p.slot==*slot))
+            .ok_or("房间已满，最多3v3")?;
         self.players.insert(id,Player::create(id,
             name.chars().take(22).collect(),team,slot,hero,token.clone()));
         self.events.entry(id).or_default();
@@ -293,7 +294,7 @@ impl Arena {
             }
             Command::Attack=>{
                 if self.tick<me.next_attack{return Err(RuleError::RateLimited);}
-                let (pos,team,bonus,hero)=(me.pos,me.team_idx(),me.bonus,me.hero.clone());
+                let (bonus,hero)=(me.bonus,me.hero.clone());
                 let enemy=self.find_perceived_target(id,2.8);
                 self.players.get_mut(&id).expect("validated").next_attack=self.tick+16;
                 if let Some(t)=enemy {
@@ -751,5 +752,79 @@ mod tests {
         a.players.get_mut(&1).unwrap().gold=60;
         assert!(a.command(1,2,Command::Buy).is_ok());
         assert_eq!(a.players.get(&1).unwrap().bonus,6);
+    }
+    #[test]
+    fn empty_front_scan_has_no_fake_contacts() {
+        let mut a=two();
+        let p=a.players.get_mut(&1).unwrap();
+        p.pos=Point{x:2.6,y:3.0};p.facing=-PI/2.0;
+        let echoes=a.command(1,2,Command::Scan).unwrap();
+        assert!(echoes.is_empty(),"an unobstructed skyward scan must be empty");
+        assert!(a.frame(1).unwrap().enemies.is_empty());
+    }
+    #[test]
+    fn attacking_is_not_a_free_enemy_radar() {
+        let mut a=two();
+        a.players.get_mut(&1).unwrap().pos=Point{x:12.0,y:9.0};
+        a.players.get_mut(&2).unwrap().pos=Point{x:14.0,y:9.0};
+        let old_hp=a.players.get(&2).unwrap().hp;
+        a.command(1,2,Command::Attack).unwrap();
+        assert_eq!(a.players.get(&2).unwrap().hp,old_hp);
+        assert_eq!(a.command(1,3,Command::Attack),Err(RuleError::RateLimited));
+        a.command(1,3,Command::Scan).unwrap();
+        for _ in 0..16 {a.step();}
+        a.command(1,4,Command::Attack).unwrap();
+        assert!(a.players.get(&2).unwrap().hp<old_hp);
+    }
+    #[test]
+    fn team_ping_never_reaches_enemy_queues(){
+        let mut a=two();
+        a.drain(1);a.drain(2);
+        a.command(1,2,Command::Ping).unwrap();
+        assert!(a.drain(1).iter().any(|e|e.cue=="team_ping"));
+        assert!(!a.drain(2).iter().any(|e|e.cue=="team_ping"));
+    }
+    #[test]
+    fn exact_timeout_tie_has_no_blue_bias(){
+        let mut a=two();
+        a.tick=20*60*12;
+        a.step();
+        assert_eq!(a.phase,MatchPhase::Finished);
+        assert_eq!(a.winner,None);
+        assert!(a.drain(1).iter().any(|e|e.cue=="match_end"));
+        assert!(a.drain(2).iter().any(|e|e.cue=="match_end"));
+    }
+    #[test]
+    fn waiting_room_reclaims_abandoned_seats_without_slot_collision(){
+        let mut a=Arena::new();
+        for i in 1..=4{a.join(i,format!("玩家{i}"),"lyra",format!("t{i}")).unwrap();}
+        assert_eq!(a.players.get(&1).unwrap().slot,0);
+        assert_eq!(a.players.get(&3).unwrap().slot,1);
+        a.leave(1);
+        for _ in 0..600 {a.step();}
+        assert!(!a.players.contains_key(&1));
+        a.join(5,"新玩家".into(),"lyra","t5".into()).unwrap();
+        assert_eq!(a.players.get(&5).unwrap().slot,0);
+        assert_eq!(a.players.get(&3).unwrap().slot,1);
+    }
+    #[test]
+    fn creep_population_is_bounded_in_long_matches(){
+        let mut a=two();
+        // 3+ minutes of real 20Hz game-time with no forced external cleanup.
+        for _ in 0..4000 {a.step();}
+        assert!(a.units.values().filter(|u|u.kind=="creep").count()<110);
+    }
+    #[test]
+    fn sonar_disclosure_matches_exact_delivered_echoes(){
+        let mut a=two();
+        a.players.get_mut(&1).unwrap().pos=Point{x:7.2,y:9.0};
+        a.players.get_mut(&1).unwrap().facing=0.0;
+        a.players.get_mut(&2).unwrap().pos=Point{x:11.0,y:9.0};
+        let returns=a.command(1,2,Command::Scan).unwrap();
+        let visible=a.frame(1).unwrap().enemies;
+        for enemy in visible {
+            assert!(returns.iter().any(|e|e.target_id==Some(enemy.id)));
+        }
+        assert!(returns.len()<=12);
     }
 }
