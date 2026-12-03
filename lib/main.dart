@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'audio/game_audio.dart';
+import 'online/online_battle.dart';
 import 'game/geometry.dart';
 import 'game/world.dart';
 
@@ -427,6 +428,9 @@ class _BattleScreenState extends State<BattleScreen> {
               }),
               icon: Icon(sound.speechEnabled ? Icons.record_voice_over :
                   Icons.voice_over_off)),
+            TextButton.icon(onPressed: () => Navigator.push(context,
+                MaterialPageRoute<void>(builder: (_) => const OnlineBattleScreen())),
+              icon: const Icon(Icons.people_alt), label: const Text('联机大厅')),
             IconButton(tooltip: '声音图鉴', onPressed: _audioLab,
                 icon: const Icon(Icons.library_music)),
             IconButton(tooltip: '帮助', onPressed: _help,

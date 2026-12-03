@@ -1,0 +1,228 @@
+//! Guest room WebSocket gateway for locally hosted playtests.
+//! Room admission is capped at 3 players per team. Not a public production identity service.
+use axum::{
+    extract::{State, ws::{Message, WebSocket, WebSocketUpgrade}},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+};
+use echo_front_authority::online::{Arena, Command};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, net::SocketAddr, sync::{
+    Arc, atomic::{AtomicU64, Ordering},
+}};
+use tokio::{net::TcpListener, sync::Mutex, time::{self, Duration}};
+use uuid::Uuid;
+
+#[derive(Clone)]
+struct ServerState {
+    rooms:Arc<Mutex<BTreeMap<String,RoomSlot>>>,
+    ids:Arc<AtomicU64>,
+}
+struct RoomSlot { arena:Arc<Mutex<Arena>>, idle:u32 }
+#[derive(Deserialize,Debug)]
+#[serde(tag="type",rename_all="snake_case")]
+enum ClientMessage {
+    Join{name:String,room:String,hero:String,resume_token:Option<String>},
+    Ready{seq:u64},Move{seq:u64,forward:f64,strafe:f64},
+    Rotate{seq:u64,steps:i32},Scan{seq:u64},
+    Attack{seq:u64},Skill{seq:u64,slot:usize},
+    Buy{seq:u64},Ping{seq:u64},
+}
+fn validate_room(room:&str)->Option<String>{
+    if !(3..=28).contains(&room.len()) || !room.chars().all(
+        |c|c.is_ascii_alphanumeric() || c=='-' || c=='_') {return None;}
+    Some(room.to_lowercase())
+}
+fn limit_name(name:&str)->String{
+    let trimmed=name.trim().chars().filter(|c|!c.is_control())
+        .take(22).collect::<String>();
+    if trimmed.is_empty() {"匿名英雄".into()}else{trimmed}
+}
+fn parse_command(message:ClientMessage)->Option<(u64,Command)>{
+    match message {
+        ClientMessage::Ready{seq}=>Some((seq,Command::Ready)),
+        ClientMessage::Move{seq,forward,strafe}=>Some((seq,Command::Move{forward,strafe})),
+        ClientMessage::Rotate{seq,steps}=>Some((seq,Command::Rotate{steps})),
+        ClientMessage::Scan{seq}=>Some((seq,Command::Scan)),
+        ClientMessage::Attack{seq}=>Some((seq,Command::Attack)),
+        ClientMessage::Skill{seq,slot}=>Some((seq,Command::Skill{slot})),
+        ClientMessage::Buy{seq}=>Some((seq,Command::Buy)),
+        ClientMessage::Ping{seq}=>Some((seq,Command::Ping)),
+        ClientMessage::Join{..}=>None,
+    }
+}
+async fn ws_handler(ws:WebSocketUpgrade, State(state):State<ServerState>)
+    ->impl IntoResponse {
+    ws.max_message_size(4096).on_upgrade(move|stream|connection(stream,state))
+}
+async fn send_json(write:&mut futures_util::stream::SplitSink<WebSocket,Message>,
+                    obj:Value)->Result<(),()> {
+    write.send(Message::Text(obj.to_string().into())).await.map_err(|_|())
+}
+async fn connection(stream:WebSocket,state:ServerState){
+    let (mut write,mut read)=stream.split();
+    let first=match time::timeout(Duration::from_secs(10),read.next()).await {
+        Ok(Some(Ok(Message::Text(s))))=>s.to_string(),
+        _=>return,
+    };
+    let ClientMessage::Join{name,room,hero,resume_token}=(
+        match serde_json::from_str::<ClientMessage>(&first){
+            Ok(x)=>x,Err(_)=>{
+                let _=send_json(&mut write,json!({"type":"error",
+                    "message":"请先发送合法 join 消息"})).await;return;
+            }
+        }
+    )else{
+        let _=send_json(&mut write,json!({"type":"error",
+            "message":"首条消息必须为 join"})).await;return;
+    };
+    let Some(room)=validate_room(&room) else {
+        let _=send_json(&mut write,json!({"type":"error",
+            "message":"房间号必须为3至28位字母、数字、短横线或下划线"})).await;
+        return;
+    };
+    let arena={
+        let mut rooms=state.rooms.lock().await;
+        if !rooms.contains_key(&room)&&rooms.len()>=128 {
+            None
+        } else {
+            Some(rooms.entry(room.clone()).or_insert_with(||RoomSlot{
+                arena:Arc::new(Mutex::new(Arena::new())),idle:0
+            }).arena.clone())
+        }
+    };
+    let Some(arena)=arena else {
+        let _=send_json(&mut write,json!({"type":"error",
+            "message":"房间已达到开发服务器容量上限"})).await;
+        return;
+    };
+    let result={
+        let mut arena=arena.lock().await;
+        let incoming=resume_token.unwrap_or_default();
+        let existing=arena.player_from_token(&incoming);
+        let id=existing.unwrap_or_else(||state.ids.fetch_add(1,Ordering::SeqCst));
+        let token=if existing.is_some() {incoming}else{Uuid::new_v4().to_string()};
+        let result=arena.join(id,limit_name(&name),&hero,token.clone());
+        let last_seq=arena.players.get(&id).map(|p|p.seq).unwrap_or(0);
+        (id,token,result,last_seq)
+    };
+    let (id,token,join_result,last_seq)=result;
+    let (team,slot)=match join_result {
+        Ok(x)=>x,Err(message)=>{
+            let _=send_json(&mut write,json!({"type":"error","message":message})).await;
+            return;
+        }
+    };
+    if send_json(&mut write,json!({
+        "type":"welcome","player_id":id,"team":team,"slot":slot,
+        "room":room,"resume_token":token,"protocol":1,"last_seq":last_seq,
+        "message":"已进入共鸣战线，选择准备后等待对手"
+    })).await.is_err(){arena.lock().await.leave(id);return;}
+    let mut next=time::interval(Duration::from_millis(200));
+    loop{
+        tokio::select!{
+            item=read.next()=>{
+                let message=match item{
+                    Some(Ok(Message::Text(data)))=>data,
+                    Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,
+                    _=>continue,
+                };
+                let parsed:ClientMessage=match serde_json::from_str(&message){
+                    Ok(p)=>p,Err(_)=>{
+                        if send_json(&mut write,json!({"type":"error",
+                            "message":"输入协议解析失败"})).await.is_err(){break;}
+                        continue;
+                    }
+                };
+                let Some((seq,cmd))=parse_command(parsed) else{
+                    if send_json(&mut write,json!({"type":"error",
+                        "message":"本连接已经加入房间，不可重复 join"})).await.is_err(){break;}
+                    continue;
+                };
+                let result={arena.lock().await.command(id,seq,cmd)};
+                match result{
+                    Ok(echoes)=>{
+                        if !echoes.is_empty()&&send_json(&mut write,
+                            json!({"type":"echoes","returns":echoes})).await.is_err(){break;}
+                    }
+                    Err(err)=>{
+                        if send_json(&mut write,json!({"type":"error",
+                            "message":err.as_str()})).await.is_err(){break;}
+                    }
+                }
+            }
+            _=next.tick()=>{
+                let (frame,events)={
+                    let mut a=arena.lock().await;
+                    (a.frame(id),a.drain(id))
+                };
+                if let Some(frame)=frame
+                    && send_json(&mut write,json!({"type":"frame",
+                        "data":frame})).await.is_err(){break;}
+                let mut failure=false;
+                for event in events{
+                    if send_json(&mut write,json!({"type":"event",
+                        "data":event})).await.is_err(){failure=true;break;}
+                }
+                if failure{break;}
+            }
+        }
+    }
+    arena.lock().await.leave(id);
+}
+#[tokio::main]
+async fn main()->Result<(),Box<dyn std::error::Error>>{
+    let port=std::env::var("ECHO_PORT").unwrap_or_else(|_|"3000".into())
+        .parse::<u16>()?;
+    let state=ServerState{
+        rooms:Arc::new(Mutex::new(BTreeMap::new())),
+        ids:Arc::new(AtomicU64::new(1)),
+    };
+    // A single 20Hz ticker owns all room mutations. Empty rooms expire after 10min.
+    let update=state.clone();
+    tokio::spawn(async move{
+        let mut tick=time::interval(Duration::from_millis(50));
+        loop {
+            tick.tick().await;
+            let mut rooms=update.rooms.lock().await;
+            for entry in rooms.values_mut(){
+                let mut arena=entry.arena.lock().await;
+                if arena.connected_count()==0{
+                    entry.idle+=1;
+                }else{
+                    entry.idle=0;
+                    arena.step();
+                }
+            }
+            rooms.retain(|_,r|r.idle<12000);
+        }
+    });
+    let app=Router::new()
+        .route("/health",get(||async{(StatusCode::OK,Json(json!({
+            "status":"ok","game":"ECHO FRONT","protocol":1
+        })))}))
+        .route("/ws",get(ws_handler))
+        .with_state(state);
+    let address=SocketAddr::from(([0,0,0,0],port));
+    let listener=TcpListener::bind(address).await?;
+    println!("ECHO FRONT guest game server on {address}; use WSS proxy in public deployments.");
+    axum::serve(listener,app).await?;
+    Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn input_protocol_validation(){
+        assert_eq!(validate_room("A_room-7"),Some("a_room-7".into()));
+        assert!(validate_room("../secrets").is_none());
+        let p:ClientMessage=serde_json::from_str(
+            r#"{"type":"move","seq":10,"forward":1,"strafe":0}"#).unwrap();
+        assert!(matches!(parse_command(p),Some((10,Command::Move{..}))));
+        assert_eq!(limit_name("\n  \u{0}测试  "), "测试");
+    }
+}

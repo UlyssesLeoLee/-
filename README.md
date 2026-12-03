@@ -1,6 +1,12 @@
 # 共鸣战线 · ECHO FRONT
 
-**Audio-first MOBA for blind and low-vision players.** Flutter playable 2-lane tactical combat prototype, original synthesized acoustic cues and a deterministic acoustic occlusion engine.
+**Audio-first MOBA for blind and low-vision players.** Flutter online guest 3v3 rooms + offline training, original acoustic cues and a server-authoritative Rust simulation.
+
+## V0.3: locally hosted online matches
+
+The **联机大厅** button on the existing Flutter home screen now opens a full online lobby: enter a WebSocket server URL and room code, select one of three hero roles, join as a guest, press Ready, and play a server-driven 1v1–3v3 tactical MOBA (two lanes, active sonar, wall occlusion, minions, towers, health, leveling, shop, altar, base win). Run `cargo run --manifest-path server/Cargo.toml --bin echo-front-server` to serve `ws://127.0.0.1:3000/ws`. Android emulator uses `ws://10.0.2.2:3000/ws`; phones require a reachable LAN host or a properly secured WSS endpoint. See [online guide](docs/online_setup.md).
+
+The gateway is guest-only for local playtests: no accounts, production matchmaking or persistent ranking, and no external production deployment. The Rust server exclusively adjudicates hidden-unit visibility and combat.
 
 ### Playable local vertical slice
 
@@ -39,9 +45,10 @@ W/S move forward/back; A/D strafe; Q/E rotate; Space ping; J basic attack; K son
 - [Requirements and acceptance criteria](docs/requirements.md)
 - [System and online architecture](docs/architecture.md)
 - [Rust authority rule core](server/README.md)
+- [Online room setup and protocol](docs/online_setup.md)
 - [Complete audio plan and verification](docs/audio_design.md)
 - [Test matrix / remaining gates](docs/test_plan.md)
 
 ### Important scope disclosure
 
-This is a working **offline single-player MOBA vertical slice**, not a released 3v3 online service. Matchmaking, real-time authoritative 3v3, live voice chat, anti-cheat operations, production audio mastering, iOS signing and blind-player usability validation remain explicit follow-on gates. Audio assets are complete for the 51 defined v0.2 sound events, not for hypothetical future heroes or modes. No playable build is claimed until the CI artifacts actually pass.
+This is a working **offline prototype and self-hosted guest 1v1–3v3 online playtest**, not a released commercial live service. Persistent accounts, MMR matchmaking, voice chat, security operations, production audio mastering, iOS signing and blind-player usability validation remain explicit follow-on gates. Audio assets are complete for the 51 defined v0.2 sound events, not for hypothetical future heroes or modes. No playable build is claimed until the CI artifacts actually pass.

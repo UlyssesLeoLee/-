@@ -48,20 +48,22 @@ jobs:
         run: flutter pub get
       - name: Static analysis
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
-      - name: Build installable Android debug APK
-        run: flutter build apk --debug
-      - name: Build web demo
+      - name: Build web demo first
         run: flutter build web --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: echo-front-android-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - name: Upload browser demo immediately
+        uses: actions/upload-artifact@v4
         with:
           name: echo-front-web
           path: build/web/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Build installable Android debug APK
+        run: flutter build apk --debug
+      - name: Upload Android debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-front-android-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 30
       - name: Deterministic game-engine checks (bounded)
@@ -92,7 +94,26 @@ jobs:
           components: clippy,rustfmt
       - name: Format Rust match core
         run: cargo fmt --manifest-path server/Cargo.toml
-      - name: Test Rust authoritative rules
-        run: cargo test --manifest-path server/Cargo.toml
+      - name: Test Rust authoritative rules and gateway
+        run: cargo test --manifest-path server/Cargo.toml --all-targets
       - name: Check Rust lint
         run: cargo clippy --manifest-path server/Cargo.toml --all-targets -- -D warnings
+      - name: Compile runnable game gateway
+        run: cargo build --manifest-path server/Cargo.toml --release --bin echo-front-server
+      - name: Real two-player WebSocket integration
+        run: |
+          ECHO_PORT=34011 server/target/release/echo-front-server >/tmp/echo-front-gateway.log 2>&1 &
+          GAME_PID=$!
+          trap 'kill $GAME_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:34011/health >/dev/null; then break; fi
+            sleep 1
+          done
+          timeout 45s python3 tools/test_ws_gateway.py --port 34011
+      - name: Upload Linux game gateway
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-front-rust-game-server-linux
+          path: server/target/release/echo-front-server
+          if-no-files-found: error
+          retention-days: 30

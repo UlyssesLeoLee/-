@@ -1,11 +1,27 @@
-# Rust authoritative rule core (not yet a hosted 3v3 server)
+# 共鸣战线 Rust 实际联机服务端 V0.3
 
-This self-contained Rust 2024 library implements six-player team slots, replay-safe sequential input, movement speed and collision limits, combat range/cooldown validation, 120-degree sonar scan with wall occlusion, server-only visibility state and filtered snapshots.
+此仓库已有**可运行的 WebSocket 访客房间服务端**（`src/bin/server.rs`）和20Hz权威双线 MOBA 模拟（`src/online.rs`）。`src/lib.rs` 保留了前代规则内核，供迁移与测试使用；未来应逐步合并两份模型，避免版本分歧。
+
+## 启动与联机
 
 ```bash
-cd server
-cargo test
-cargo clippy --all-targets
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo run --bin echo-front-server
+# GET http://127.0.0.1:3000/health
+# WS  ws://127.0.0.1:3000/ws
 ```
 
-No HTTP/WebSocket gateway, authentication, matchmaking, persistence, client integration, authoritative tower simulation or full 3v3 synchronized game loop has been shipped yet. These must be implemented and integration-tested before claiming real online play. The Rust match core is intentionally not trusted to the Flutter offline simulator; the authoritative server should eventually own the common rules and Flutter should only render allowed snapshots. The current two implementations are parallel prototypes, not a finalized shared rules package.
+进入 Flutter 联机大厅，输入同一房间号。2~6名玩家自动分配到蓝红两队，最多3v3。全部已入房玩家点击准备且红蓝两方至少各有一人后开局。英雄角色：`lyra`弦猎者、`guardian`神盾、`harmonia`谐律。包含双线小兵、双方防御塔与基地核心、声波扫描及遮挡、祭坛占领、技能冷却、金币及装备升级、复活和12分钟结算规则。
+
+## 权威与可见性
+
+客户端仅发送带单调序列号的意图，不允许发送伤害/新坐标/可见敌军等由服务器裁决的值。所有玩家的角色坐标在Rust服务端保存；向客户端发送的敌方英雄仅限合法探测时的最后已知位置（默认约3.5秒失效），**不能泄漏墙后实时坐标**。直线可视、塔仇恨、技能与碰撞计算由服务器执行。双方近身对战可以触发攻击，但当前视觉辅助仍需进一步无障碍听觉测试。
+
+## 断线与房间
+
+服务端进程内维护随机恢复令牌；断线保留席位并允许令牌恢复，同时返回最后接受的操作序列，避免重连后客户端序列倒退。所有房间存于内存，没有持久账号。空房间一段时间后过期。公网发布之前需要单独的账户、WSS、鉴权、速率限制、队列匹配、运维和安全治理，当前只是本地/受控网络 playtest。
+
+## 验证
+
+运行 `cargo test --all-targets`、`cargo clippy --all-targets -- -D warnings`，CI另构建 release 二进制并执行 `tools/test_ws_gateway.py` 两位真实WebSocket客户端的联机集成测试。涵盖加入、准备、竞技开始、主动声呐、重放拒绝和断线重连。测试通过不等于六台真实移动设备、复杂网络或盲人体验验证通过。

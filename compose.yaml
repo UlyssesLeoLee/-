@@ -1,0 +1,12 @@
+services:
+  echo-front:
+    build:
+      context: ./server
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped
+    environment:
+      ECHO_PORT: 3000
+    read_only: true
+    security_opt:
+      - no-new-privileges:true

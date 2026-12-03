@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
+#![allow(unused_crate_dependencies)]
 //! Authoritative 3v3 match-core prototype.
 //! Network gateways must never send undiscovered enemy coordinates to clients.
+pub mod online;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 

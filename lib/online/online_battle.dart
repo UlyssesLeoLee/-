@@ -1,0 +1,391 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+import '../audio/game_audio.dart';
+
+/// Thin online renderer: authority remains on the Rust server.
+class OnlineBattleScreen extends StatefulWidget {
+  const OnlineBattleScreen({super.key});
+  @override
+  State<OnlineBattleScreen> createState() => _OnlineBattleScreenState();
+}
+class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
+  final address = TextEditingController(text: 'ws://127.0.0.1:3000/ws');
+  final room = TextEditingController(text: 'echo-room');
+  final nickname = TextEditingController(text: '回声玩家');
+  final GameAudio audio = GameAudio();
+  WebSocketChannel? socket;
+  StreamSubscription<dynamic>? subscription;
+  String hero = 'lyra', notice = '填写房间信息后进入联机对战';
+  String team = '', token = '';
+  bool connected = false, connecting = false, prepared = false;
+  bool audioError = false;
+  int sequence = 0, echoEpoch = 0;
+  Map<String,dynamic>? frame;
+  @override
+  void dispose() {
+    echoEpoch++;
+    unawaited(subscription?.cancel() ?? Future<void>.value());
+    unawaited(socket?.sink.close() ?? Future<void>.value());
+    unawaited(audio.dispose());
+    address.dispose(); room.dispose(); nickname.dispose();
+    super.dispose();
+  }
+  Map<String,dynamic>? map(dynamic v) => v is Map ? Map<String,dynamic>.from(v) : null;
+  List<Map<String,dynamic>> maps(dynamic v) => v is List
+    ? v.whereType<Map>().map((e)=>Map<String,dynamic>.from(e)).toList() : [];
+  void report(String message, {bool urgent=false}) {
+    if(!mounted)return;
+    setState(()=>notice=message);
+    if(urgent){
+      HapticFeedback.heavyImpact();
+      unawaited(audio.speak(message,interrupt:true));
+    }
+  }
+  Future<void> joinRoom() async {
+    if(connecting)return;
+    final uri = Uri.tryParse(address.text.trim());
+    if(uri==null || !['ws','wss'].contains(uri.scheme) || uri.host.isEmpty) {
+      report('服务器地址需要使用 ws:// 或 wss://'); return;
+    }
+    if(!RegExp(r'^[A-Za-z0-9_-]{3,28}$').hasMatch(room.text.trim())){
+      report('房间号需要3至28位字母、数字或下划线');return;
+    }
+    setState((){connecting=true;audioError=false;});
+    try {if(!audio.ready) await audio.initialize();}
+    catch(_){audioError=true;}
+    try {
+      await subscription?.cancel();
+      await socket?.sink.close();
+      final channel=WebSocketChannel.connect(uri);
+      await channel.ready.timeout(const Duration(seconds:10));
+      if(!mounted){await channel.sink.close();return;}
+      socket=channel;
+      subscription=channel.stream.listen(receive,
+        onDone:()=>lost('连接断开，点击重新加入可恢复席位'),
+        onError:(Object e)=>lost('连接断开：'+e.toString()),
+        cancelOnError:true);
+      channel.sink.add(jsonEncode({
+        'type':'join','room':room.text.trim(),
+        'name':nickname.text.trim(),'hero':hero,
+        'resume_token':token.isEmpty?null:token,
+      }));
+      setState(()=>connecting=false);
+      report(audioError?'网络已连通，但音频初始化失败，请检查设备声音。':'等待服务器分配席位');
+    }catch(e){
+      if(!mounted)return;
+      setState(()=>connecting=false);
+      report('连接失败：'+e.toString());
+    }
+  }
+  void lost(String text){
+    if(!mounted)return;
+    setState((){connected=false;prepared=false;connecting=false;});
+    report(text,urgent:true);
+  }
+  void receive(dynamic incoming){
+    if(incoming is! String)return;
+    Map<String,dynamic> packet;
+    try{packet=Map<String,dynamic>.from(jsonDecode(incoming) as Map);}
+    catch(_){return;}
+    if(!mounted)return;
+    switch(packet['type']){
+      case 'welcome':
+        setState((){
+          connected=true;connecting=false;
+          team=(packet['team']??'').toString();
+          token=(packet['resume_token']??'').toString();
+          final last=(packet['last_seq'] as num?)?.toInt()??0;
+          if(last>sequence)sequence=last;
+        });
+        audio.play('ui_confirm');
+        report('进入房间成功，'+(team=='blue'?'蓝队':'红队')+'，请按准备',urgent:true);
+      case 'frame':
+        final data=map(packet['data']);if(data==null)return;
+        final old=frame?['phase'];
+        setState(()=>frame=data);
+        if(old!='fighting'&&data['phase']=='fighting'){
+          audio.play('match_start');
+          report('比赛开始，保护己方基地，摧毁敌方基地',urgent:true);
+        }
+        if(old!='finished'&&data['phase']=='finished'){
+          final win=data['winner']==team;
+          report(win?'胜利！敌方基地被摧毁':'比赛结束，我方落败',urgent:true);
+        }
+      case 'event':
+        final ev=map(packet['data']);if(ev==null)return;
+        audio.play((ev['cue']??'').toString());
+        final priority=(ev['priority'] as num?)?.toInt()??2;
+        if(priority<=1){
+          report((ev['text']??'').toString(),urgent:priority==0);
+        }
+      case 'echoes':
+        playEchoes(maps(packet['returns']));
+      case 'error':
+        audio.play('blocked');
+        report((packet['message']??'未知服务器错误').toString());
+    }
+  }
+  void playEchoes(List<Map<String,dynamic>> echoes){
+    final epoch=++echoEpoch;
+    audio.cancelSpeech();
+    audio.play('pulse');
+    HapticFeedback.selectionClick();
+    final spoken=<String>[];
+    for(final e in echoes){
+      final kind=(e['kind']??'').toString();
+      final distance=(e['distance'] as num?)?.toDouble()??0;
+      final bearing=(e['angle'] as num?)?.toDouble()??0;
+      final delay=(e['delay_ms'] as num?)?.toInt()??0;
+      final direction=bearing< -math.pi/6?'左前方':bearing>math.pi/6?'右前方':'正前方';
+      spoken.add(direction+(e['label']??kind).toString()+
+        ' '+distance.toStringAsFixed(1)+'米');
+      Future.delayed(Duration(milliseconds:delay.clamp(0,1500)),(){
+        if(!mounted||echoEpoch!=epoch)return;
+        audio.play(kind,pan:math.sin(bearing)*.9,
+          gain:(.95-distance*.065).clamp(.22,1.0));
+      });
+    }
+    if(echoes.isEmpty)audio.play('scan_empty');
+    final text=echoes.isEmpty?'前方未发现回声':'声波反馈：'+spoken.take(5).join('；');
+    report(text);
+    Future.delayed(const Duration(milliseconds:1250),(){
+      if(mounted&&echoEpoch==epoch)unawaited(audio.speak(text));
+    });
+  }
+  void send(String type,[Map<String,dynamic> params=const {}]){
+    if(!connected || socket==null){report('尚未进入联机房间');return;}
+    try{
+      socket!.sink.add(jsonEncode({'type':type,'seq':++sequence,...params}));
+    }catch(_){lost('网络操作发送失败');}
+  }
+  String get summary {
+    final me=map(frame?['me']);
+    if(me==null)return '等待首份战场数据';
+    return '生命 '+(me['hp']??0).toString()+'/'+(me['max_hp']??0).toString()+
+      '，等级'+(me['level']??1).toString()+'，金币'+(me['gold']??0).toString()+
+      '。房间在线 '+(frame?['players_connected']??0).toString()+
+      '，已准备 '+(frame?['ready_count']??0).toString()+
+      '。状态 '+(frame?['phase']??'waiting').toString();
+  }
+  void statusReport(){
+    report(summary+'。已知敌人'+maps(frame?['enemies']).length.toString()+
+      '名，队友'+maps(frame?['allies']).length.toString()+'名。祭坛进度'+
+      ((((frame?['altar_progress'] as num?)?.toDouble()??0)*100).round()).toString()+'%。',
+      urgent:true);
+  }
+  Widget action(String label,VoidCallback onClick,{String? hint,bool prominent=false}){
+    final child=prominent
+      ? FilledButton(onPressed:connected?onClick:null,child:Text(label))
+      : OutlinedButton(onPressed:connected?onClick:null,
+          child:Text(label,textAlign:TextAlign.center,style:const TextStyle(fontSize:12)));
+    return Semantics(label:label,hint:hint,button:true,child:child);
+  }
+  Widget joinPage()=>SingleChildScrollView(child:Padding(
+    padding:const EdgeInsets.all(16),
+    child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      const Text('联机大厅 · 双线3v3',style:TextStyle(fontSize:22,fontWeight:FontWeight.bold)),
+      const SizedBox(height:12),
+      TextField(controller:address,decoration:const InputDecoration(
+        border:OutlineInputBorder(),labelText:'服务器地址',
+        helperText:'本机 ws://127.0.0.1:3000/ws，模拟器需使用10.0.2.2')),
+      const SizedBox(height:12),
+      TextField(controller:room,decoration:const InputDecoration(
+        border:OutlineInputBorder(),labelText:'房间号')),
+      const SizedBox(height:12),
+      TextField(controller:nickname,decoration:const InputDecoration(
+        border:OutlineInputBorder(),labelText:'玩家昵称')),
+      const SizedBox(height:12),
+      DropdownButtonFormField<String>(
+        initialValue:hero,
+        decoration:const InputDecoration(border:OutlineInputBorder(),labelText:'英雄'),
+        items:const [
+          DropdownMenuItem(value:'lyra',child:Text('弦猎者 · 射手')),
+          DropdownMenuItem(value:'guardian',child:Text('神盾 · 坦克')),
+          DropdownMenuItem(value:'harmonia',child:Text('谐律 · 辅助')),
+        ],
+        onChanged:(v)=>setState(()=>hero=v??hero),
+      ),
+      const SizedBox(height:12),
+      FilledButton.icon(onPressed:connecting?null:joinRoom,
+        icon:const Icon(Icons.wifi),label:Text(connecting?'连接中':'加入 / 重连')),
+      Semantics(liveRegion:true,child:Text(notice)),
+      if(audioError)const Text('警告：音频未正常加载，不适合进行听觉无障碍验收。',
+          style:TextStyle(color:Colors.amber)),
+      const SizedBox(height:8),
+      const Text('此功能需要自行运行仓库中的 Rust WebSocket 服务端。公网运营前必须部署 WSS、鉴权、反滥用与隐私保护。',
+        style:TextStyle(color:Colors.grey)),
+    ]),
+  ));
+  Widget battlePage()=>Column(children:[
+    Row(children:[
+      Expanded(child:Text('房间 '+room.text+' / '+team+' · '+summary,
+        maxLines:2,overflow:TextOverflow.ellipsis)),
+      IconButton(tooltip:'播报战况',onPressed:statusReport,
+        icon:const Icon(Icons.record_voice_over)),
+      IconButton(tooltip:audio.speechEnabled?'关闭语音':'开启语音',
+        onPressed:()=>setState(()=>audio.speechEnabled=!audio.speechEnabled),
+        icon:Icon(audio.speechEnabled?Icons.voice_over_off:Icons.spatial_audio)),
+      IconButton(tooltip:audio.muted?'开启音效':'关闭音效',
+        onPressed:()=>setState(()=>audio.muted=!audio.muted),
+        icon:Icon(audio.muted?Icons.volume_off:Icons.volume_up)),
+      TextButton(onPressed:(){
+        unawaited(socket?.sink.close());
+        setState(()=>connected=false);
+      },child:const Text('退出')),
+    ]),
+    if(!prepared && frame?['phase']=='waiting')
+      FilledButton(onPressed:(){
+        setState(()=>prepared=true);send('ready');
+      },child:const Text('准备对战')),
+    Expanded(child:LayoutBuilder(builder:(context,layout){
+      final arena=Semantics(label:'战术地图，敌方英雄仅显示最后一次合法探测位置',
+        child:CustomPaint(painter:OnlineArenaPainter(frame),child:const SizedBox.expand()));
+      if(layout.maxWidth>760){
+        return Row(children:[
+          SizedBox(width:205,child:SingleChildScrollView(child:Column(
+            crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            action('战况 I',statusReport),
+            action('购买 B',()=>send('buy')),
+            action('团队信号',()=>send('ping')),
+            action('前进 W',()=>send('move',{'forward':1,'strafe':0})),
+            action('后退 S',()=>send('move',{'forward':-1,'strafe':0})),
+            action('左移 A',()=>send('move',{'forward':0,'strafe':-1})),
+            action('右移 D',()=>send('move',{'forward':0,'strafe':1})),
+            action('左转 Q',()=>send('rotate',{'steps':-1})),
+            action('右转 E',()=>send('rotate',{'steps':1})),
+          ]))),
+          Expanded(child:arena),
+          SizedBox(width:185,child:SingleChildScrollView(child:Column(
+            crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            action('声波探测 Space',()=>send('scan'),
+              hint:'墙体遮挡后方敌人，120度声波扇区',prominent:true),
+            action('普攻 J',()=>send('attack')),
+            action('技能一 K',()=>send('skill',{'slot':1})),
+            action('技能二 L',()=>send('skill',{'slot':2})),
+            action('终极技 O',()=>send('skill',{'slot':3})),
+          ]))),
+        ]);
+      }
+      return SingleChildScrollView(child:Column(children:[
+        SizedBox(height:180,child:arena),
+        Row(children:[
+          Expanded(child:Column(children:[
+            action('前进',()=>send('move',{'forward':1,'strafe':0})),
+            action('后退',()=>send('move',{'forward':-1,'strafe':0})),
+            action('左移',()=>send('move',{'forward':0,'strafe':-1})),
+            action('右移',()=>send('move',{'forward':0,'strafe':1})),
+            action('左转',()=>send('rotate',{'steps':-1})),
+            action('右转',()=>send('rotate',{'steps':1})),
+          ])),
+          Expanded(child:Column(children:[
+            action('声波探测',()=>send('scan'),prominent:true),
+            action('普攻',()=>send('attack')),
+            action('技能一',()=>send('skill',{'slot':1})),
+            action('技能二',()=>send('skill',{'slot':2})),
+            action('终极技',()=>send('skill',{'slot':3})),
+            action('装备购买',()=>send('buy')),
+          ])),
+        ]),
+      ]));
+    })),
+    Semantics(liveRegion:true,child:Text(notice,
+      maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center)),
+  ]);
+  KeyEventResult key(FocusNode node,KeyEvent event){
+    if(event is! KeyDownEvent || !connected)return KeyEventResult.ignored;
+    final k=event.logicalKey;
+    if(k==LogicalKeyboardKey.keyW)send('move',{'forward':1,'strafe':0});
+    else if(k==LogicalKeyboardKey.keyS)send('move',{'forward':-1,'strafe':0});
+    else if(k==LogicalKeyboardKey.keyA)send('move',{'forward':0,'strafe':-1});
+    else if(k==LogicalKeyboardKey.keyD)send('move',{'forward':0,'strafe':1});
+    else if(k==LogicalKeyboardKey.keyQ)send('rotate',{'steps':-1});
+    else if(k==LogicalKeyboardKey.keyE)send('rotate',{'steps':1});
+    else if(k==LogicalKeyboardKey.space)send('scan');
+    else if(k==LogicalKeyboardKey.keyJ)send('attack');
+    else if(k==LogicalKeyboardKey.keyK)send('skill',{'slot':1});
+    else if(k==LogicalKeyboardKey.keyL)send('skill',{'slot':2});
+    else if(k==LogicalKeyboardKey.keyO)send('skill',{'slot':3});
+    else if(k==LogicalKeyboardKey.keyI)statusReport();
+    else if(k==LogicalKeyboardKey.keyB)send('buy');
+    else return KeyEventResult.ignored;
+    return KeyEventResult.handled;
+  }
+  @override
+  Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('共鸣战线 · 在线竞技')),
+    body:SafeArea(child:Focus(autofocus:true,onKeyEvent:key,
+      child:connected?battlePage():joinPage())),
+  );
+}
+
+class OnlineArenaPainter extends CustomPainter {
+  const OnlineArenaPainter(this.frame);
+  final Map<String,dynamic>? frame;
+  static Map<String,dynamic>? mapped(dynamic v)=>v is Map?Map<String,dynamic>.from(v):null;
+  static List<Map<String,dynamic>> objects(dynamic v)=>v is List
+    ?v.whereType<Map>().map((e)=>Map<String,dynamic>.from(e)).toList():[];
+  void paintUnit(Canvas canvas,Map<String,dynamic> item,Color color,
+      {double radius=.27,bool enemy=false}) {
+    final pos=mapped(item['pos']);if(pos==null)return;
+    final x=(pos['x'] as num?)?.toDouble()??0;
+    final y=(pos['y'] as num?)?.toDouble()??0;
+    if(enemy){
+      final diamond=Path()..moveTo(x,y-radius)..lineTo(x+radius,y)
+        ..lineTo(x,y+radius)..lineTo(x-radius,y)..close();
+      canvas.drawPath(diamond,Paint()..color=color);
+    }else{canvas.drawCircle(Offset(x,y),radius,Paint()..color=color);}
+    final hp=(item['hp'] as num?)?.toDouble()??0;
+    final maxHp=(item['max_hp'] as num?)?.toDouble()??1;
+    canvas.drawRect(Rect.fromLTWH(x-radius,y-radius-.2,
+      2*radius*(hp/maxHp).clamp(0.0,1.0),.07),Paint()..color=const Color(0xFF95F4AD));
+  }
+  @override
+  void paint(Canvas canvas,Size size){
+    final scale=math.min(size.width/20,size.height/12);
+    canvas.save();canvas.translate((size.width-20*scale)/2,(size.height-12*scale)/2);
+    canvas.scale(scale);
+    canvas.drawRect(const Rect.fromLTWH(0,0,20,12),
+      Paint()..color=const Color(0xFF102237));
+    for(final lane in [3.0,9.0]){
+      canvas.drawLine(Offset(1,lane),Offset(19,lane),
+        Paint()..color=const Color(0xFF406D93)..strokeWidth=.22);
+    }
+    for(final wall in [const Rect.fromLTRB(8.4,4,9.1,7.6),
+        const Rect.fromLTRB(11.2,1.7,12.3,2.4)]){
+      canvas.drawRRect(RRect.fromRectAndRadius(wall,const Radius.circular(.12)),
+        Paint()..color=const Color(0xFF929FAE));
+    }
+    canvas.drawCircle(const Offset(10,6),.65,Paint()..color=const Color(0xFF966AC2));
+    final me=mapped(frame?['me']);
+    if(me!=null){
+      final team=(me['team']??'blue').toString();
+      for(final obj in objects(frame?['units'])){
+        final friendly=obj['team']==team;
+        paintUnit(canvas,obj,friendly?const Color(0xFF5FC7FF):const Color(0xFFF79A86),
+          radius: obj['kind'] == 'creep' ? 0.18 : 0.37,enemy:!friendly);
+      }
+      for(final obj in objects(frame?['allies'])){
+        paintUnit(canvas,obj,const Color(0xFF5FC7FF),radius:.37);
+      }
+      for(final obj in objects(frame?['enemies'])){
+        paintUnit(canvas,obj,const Color(0xFFF79A86),radius:.37,enemy:true);
+      }
+      paintUnit(canvas,me,Colors.white,radius:.47);
+      final pos=mapped(me['pos']);
+      if(pos!=null){
+        final x=(pos['x'] as num?)?.toDouble()??0;
+        final y=(pos['y'] as num?)?.toDouble()??0;
+        final a=(me['facing'] as num?)?.toDouble()??0;
+        canvas.drawLine(Offset(x,y),Offset(x+math.cos(a)*.9,y+math.sin(a)*.9),
+          Paint()..color=Colors.white..strokeWidth=.09);
+      }
+    }
+    canvas.restore();
+  }
+  @override
+  bool shouldRepaint(covariant OnlineArenaPainter old)=>old.frame!=frame;
+}

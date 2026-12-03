@@ -1,0 +1,688 @@
+//! Authoritative, deterministic fixed-tick arena used by the WebSocket gateway.
+//! No client receives unseen enemy coordinates. Guest rooms are development only.
+use serde::Serialize;
+use std::{collections::{BTreeMap, VecDeque}, f64::consts::PI};
+
+pub const TICKS_PER_SECOND: u64 = 20;
+const MAP_W: f64 = 20.0;
+const MAP_H: f64 = 12.0;
+const WALLS: [Rect; 2] = [
+    Rect { x0: 8.4, y0: 4.0, x1: 9.1, y1: 7.6 },
+    Rect { x0: 11.2, y0: 1.7, x1: 12.3, y1: 2.4 },
+];
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Point { pub x: f64, pub y: f64 }
+impl Point {
+    fn distance(self, b: Self) -> f64 { (self.x-b.x).hypot(self.y-b.y) }
+    fn toward(self, b: Self, length: f64) -> Self {
+        let d = self.distance(b);
+        if d <= 0.00001 { return self; }
+        Self { x: self.x + (b.x-self.x) / d * length,
+               y: self.y + (b.y-self.y) / d * length }
+    }
+}
+#[derive(Clone, Copy)]
+pub struct Rect { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+impl Rect {
+    fn inside(self, p: Point, r: f64) -> bool {
+        p.x+r >= self.x0 && p.x-r <= self.x1 &&
+        p.y+r >= self.y0 && p.y-r <= self.y1
+    }
+    fn intersects(self, a: Point, b: Point) -> bool {
+        let d = a.distance(b);
+        if d < 0.00001 { return false; }
+        let dx = (b.x-a.x)/d; let dy = (b.y-a.y)/d;
+        let mut low: f64 = 0.0;
+        let mut high: f64 = d;
+        for (origin, direction, min, max) in
+            [(a.x, dx, self.x0, self.x1), (a.y, dy, self.y0, self.y1)] {
+            if direction.abs() < 0.000001 {
+                if origin < min || origin > max { return false; }
+            } else {
+                let mut t0 = (min-origin)/direction;
+                let mut t1 = (max-origin)/direction;
+                if t0 > t1 { std::mem::swap(&mut t0, &mut t1); }
+                low = low.max(t0);
+                high = high.min(t1);
+                if low > high { return false; }
+            }
+        }
+        high >= 0.0 && low < d - 0.02
+    }
+}
+fn los(a: Point, b: Point) -> bool { !WALLS.iter().any(|w| w.intersects(a,b)) }
+fn free(p: Point) -> bool {
+    p.x >= 0.35 && p.x <= MAP_W - 0.35 && p.y >= 0.35 &&
+    p.y <= MAP_H-0.35 && !WALLS.iter().any(|w| w.inside(p, 0.32))
+}
+fn angle(mut a: f64) -> f64 {
+    while a > PI { a -= 2.0*PI; }
+    while a <= -PI { a += 2.0*PI; }
+    a
+}
+fn side(i: usize) -> &'static str { if i == 0 { "blue" } else { "red" } }
+fn spawn_position(team: usize, slot: usize) -> Point {
+    Point { x: if team == 0 { 2.6 } else { 17.4 },
+            y: [3.0,6.0,9.0][slot.min(2)] }
+}
+pub fn normalized_hero(hero: &str) -> &'static str {
+    match hero { "guardian" => "guardian", "harmonia" => "harmonia", _ => "lyra" }
+}
+fn hero_stats(hero: &str) -> (i32,i32) {
+    match hero { "guardian" => (245,12), "harmonia" => (175,9), _ => (180,14) }
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Player {
+    pub id: u64, pub name: String, pub team: String, pub hero: String,
+    pub pos: Point, pub facing: f64, pub hp: i32, pub max_hp: i32,
+    pub level: u32, pub gold: u32, pub kills: u32, pub deaths: u32,
+    pub ready: bool, pub connected: bool, pub bonus: i32,
+    #[serde(skip)] pub secret: String, #[serde(skip)] pub seq: u64,
+    #[serde(skip)] pub next_move: u64, #[serde(skip)] pub next_attack: u64,
+    #[serde(skip)] pub next_scan: u64, #[serde(skip)] pub skills: [u64;3],
+    #[serde(skip)] pub revive_at: u64, #[serde(skip)] pub xp: u32,
+    #[serde(skip)] pub slot: usize,
+}
+impl Player {
+    fn create(id: u64, name: String, team: usize, slot: usize,
+              hero: &str, secret: String) -> Self {
+        let h = normalized_hero(hero);
+        let (max_hp,_) = hero_stats(h);
+        Self {
+            id,name, team:side(team).into(), hero:h.into(),
+            pos:spawn_position(team,slot),facing:if team==0 {0.0}else{PI},
+            hp:max_hp,max_hp,level:1,gold:0,kills:0,deaths:0,ready:false,
+            connected:true,bonus:0,secret,seq:0,next_move:0,next_attack:0,
+            next_scan:0,skills:[0;3],revive_at:0,xp:0,slot,
+        }
+    }
+    fn team_idx(&self) -> usize { if self.team=="blue" {0}else{1} }
+    fn alive(&self) -> bool {self.hp>0}
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Unit {
+    pub id: u64, pub kind: String, pub team: String, pub pos: Point,
+    pub hp: i32, pub max_hp: i32, pub lane: usize,
+    #[serde(skip)] pub next_attack: u64,
+}
+impl Unit {
+    fn team_idx(&self)->usize { if self.team=="blue" {0}else{1} }
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Event { pub cue: String, pub text: String, pub priority: u8 }
+impl Event {
+    fn new(cue:&str, text:impl Into<String>, priority:u8)->Self {
+        Self{cue:cue.into(),text:text.into(),priority}
+    }
+}
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Echo {
+    pub kind: String, pub label: String, pub distance: f64,
+    pub angle: f64, pub delay_ms: u32,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct LastSeen {
+    pub id:u64, pub name:String, pub hero:String, pub team:String,
+    pub pos:Point, pub hp:i32, pub max_hp:i32, pub expires_at:u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchPhase { Waiting, Fighting, Finished }
+impl MatchPhase {
+    fn label(self)->&'static str {
+        match self {Self::Waiting=>"waiting",Self::Fighting=>"fighting",Self::Finished=>"finished"}
+    }
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Frame {
+    pub tick:u64, pub phase:String, pub winner:Option<String>,
+    pub me:Player, pub allies:Vec<Player>, pub enemies:Vec<LastSeen>,
+    pub units:Vec<Unit>, pub altar:Point, pub altar_team:Option<String>,
+    pub altar_progress:f64, pub elapsed_seconds:u64, pub players_connected:usize,
+    pub ready_count:usize,
+}
+#[derive(Clone, Debug)]
+pub enum Command {
+    Ready, Move{forward:f64,strafe:f64}, Rotate{steps:i32},
+    Scan, Attack, Skill{slot:usize}, Buy, Ping,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleError {
+    UnknownPlayer, InvalidSequence, Waiting, Finished, Dead, RateLimited,
+    Blocked, InvalidInput, NotEnoughGold, NotAtBase, InvalidSkill,
+}
+impl RuleError {
+    pub fn as_str(self)->&'static str {
+        match self {
+            Self::UnknownPlayer=>"无效玩家",Self::InvalidSequence=>"重复或过期输入",
+            Self::Waiting=>"请等待其他队伍玩家准备",Self::Finished=>"本局已结束",
+            Self::Dead=>"正在等待复活",Self::RateLimited=>"技能或操作仍在冷却",
+            Self::Blocked=>"前方障碍",Self::InvalidInput=>"无效操作",
+            Self::NotEnoughGold=>"金币不足",Self::NotAtBase=>"需要回到己方基地",
+            Self::InvalidSkill=>"无效技能编号",
+        }
+    }
+}
+pub struct Arena {
+    pub tick:u64, pub phase:MatchPhase, pub winner:Option<String>,
+    pub players:BTreeMap<u64,Player>,
+    pub units:BTreeMap<u64,Unit>,
+    pub events:BTreeMap<u64,VecDeque<Event>>,
+    pub known:BTreeMap<(u64,u64),(u64,LastSeen)>,
+    next_unit:u64, last_wave:u64,
+    altar:Point, altar_progress:[u64;2], altar_owner:Option<usize>,
+    altar_buff_until:u64,
+}
+impl Default for Arena { fn default()->Self {Self::new()} }
+impl Arena {
+    pub fn new()->Self {
+        let mut a=Self {
+            tick:0,phase:MatchPhase::Waiting,winner:None,players:BTreeMap::new(),
+            units:BTreeMap::new(),events:BTreeMap::new(),known:BTreeMap::new(),
+            next_unit:10000,last_wave:0,altar:Point{x:10.0,y:6.0},
+            altar_progress:[0,0],altar_owner:None,altar_buff_until:0,
+        };
+        for t in 0..2 {
+            for lane in 0..2 {
+                a.spawn_unit(if t==0 { "tower_blue" } else { "tower_red" },
+                   t, Point{x:if t==0 {4.3}else{15.7},
+                       y:if lane==0 {3.0}else{9.0}},185,lane);
+            }
+            a.spawn_unit("core",t,Point{x:if t==0 {1.0}else{19.0},y:6.0},320,0);
+        }
+        a
+    }
+    fn spawn_unit(&mut self,kind:&str,t:usize,pos:Point,hp:i32,lane:usize) {
+        let id=self.next_unit;self.next_unit+=1;
+        self.units.insert(id,Unit{id,kind:kind.into(),team:side(t).into(),
+            pos,hp,max_hp:hp,lane,next_attack:0});
+    }
+    pub fn join(&mut self,id:u64,name:String,hero:&str,token:String)
+        -> Result<(String,usize),&'static str> {
+        if let Some(existing)=self.players.values_mut().find(|p|p.secret==token && !token.is_empty()) {
+            if existing.connected {return Err("此会话已经在线");}
+            existing.connected=true;
+            return Ok((existing.team.clone(),existing.slot));
+        }
+        if self.phase!=MatchPhase::Waiting {return Err("本局已经开始，仅允许原玩家重连");}
+        let blue=self.players.values().filter(|p|p.team=="blue").count();
+        let red=self.players.len()-blue;
+        let team=if blue<=red {0}else{1};
+        let slot=if team==0 {blue}else{red};
+        if slot>=3 {return Err("房间已满，最多3v3");}
+        self.players.insert(id,Player::create(id,
+            name.chars().take(22).collect(),team,slot,hero,token.clone()));
+        self.events.entry(id).or_default();
+        self.broadcast(Event::new("team_ping",format!("玩家加入，当前 {} 人",self.players.len()),2));
+        Ok((side(team).into(),slot))
+    }
+    pub fn player_from_token(&self,token:&str)->Option<u64> {
+        if token.is_empty(){return None;}
+        self.players.values().find(|p|p.secret==token).map(|p|p.id)
+    }
+    pub fn leave(&mut self,id:u64) {
+        if let Some(p)=self.players.get_mut(&id) {p.connected=false;}
+        self.broadcast(Event::new("recon_stale","有玩家断线，可用重连口令返回",1));
+    }
+    pub fn connected_count(&self)->usize {
+        self.players.values().filter(|p|p.connected).count()
+    }
+    pub fn emit_to(&mut self,id:u64,e:Event) {
+        let queue=self.events.entry(id).or_default();
+        if queue.len()>=48 {queue.pop_front();}
+        queue.push_back(e);
+    }
+    pub fn broadcast(&mut self,e:Event) {
+        let ids:Vec<u64>=self.players.keys().copied().collect();
+        for id in ids {self.emit_to(id,e.clone());}
+    }
+    pub fn drain(&mut self,id:u64)->Vec<Event> {
+        self.events.entry(id).or_default().drain(..).collect()
+    }
+    pub fn command(&mut self,id:u64,seq:u64,cmd:Command)->Result<Vec<Echo>,RuleError> {
+        let me=self.players.get(&id).ok_or(RuleError::UnknownPlayer)?;
+        if seq<=me.seq {return Err(RuleError::InvalidSequence);}
+        if matches!(cmd,Command::Ready) {
+            if self.phase!=MatchPhase::Waiting{return Err(RuleError::Finished);}
+            if let Some(p)=self.players.get_mut(&id) {p.ready=true;p.seq=seq;}
+            let a=self.players.values().any(|p|p.ready && p.team=="blue");
+            let b=self.players.values().any(|p|p.ready && p.team=="red");
+            if a && b && self.players.values().all(|p|p.ready && p.connected) {
+                self.phase=MatchPhase::Fighting;self.tick=0;self.last_wave=0;self.spawn_wave();
+                self.broadcast(Event::new("match_start","战斗开始，协同推进两路并摧毁敌方基地",0));
+            } else {self.emit_to(id,Event::new("ui_confirm","已准备，等待其余玩家",2));}
+            return Ok(vec![]);
+        }
+        if self.phase==MatchPhase::Waiting{return Err(RuleError::Waiting);}
+        if self.phase==MatchPhase::Finished{return Err(RuleError::Finished);}
+        if !me.alive() {return Err(RuleError::Dead);}
+        let echoed=match cmd {
+            Command::Ready=>vec![],
+            Command::Move{forward,strafe}=>{
+                if !forward.is_finite() || !strafe.is_finite() ||
+                    forward.abs()>1.0 || strafe.abs()>1.0 ||
+                    forward.abs()+strafe.abs()>1.0 {return Err(RuleError::InvalidInput);}
+                if self.tick<me.next_move {return Err(RuleError::RateLimited);}
+                let direction=me.facing;
+                let pos=Point{
+                    x:me.pos.x + (forward*direction.cos()-strafe*direction.sin())*0.65,
+                    y:me.pos.y + (forward*direction.sin()+strafe*direction.cos())*0.65,
+                };
+                if !free(pos) || !los(me.pos,pos) {return Err(RuleError::Blocked);}
+                let p=self.players.get_mut(&id).expect("validated");p.pos=pos;p.next_move=self.tick+2;
+                vec![]
+            }
+            Command::Rotate{steps}=>{
+                if steps.abs()>1{return Err(RuleError::InvalidInput);}
+                let p=self.players.get_mut(&id).expect("validated");
+                p.facing=angle(p.facing+(steps as f64)*PI/6.0);vec![]
+            }
+            Command::Scan=>{
+                if self.tick<me.next_scan{return Err(RuleError::RateLimited);}
+                let echoes=self.scan(id)?;
+                self.players.get_mut(&id).expect("validated").next_scan=self.tick+48;
+                echoes
+            }
+            Command::Attack=>{
+                if self.tick<me.next_attack{return Err(RuleError::RateLimited);}
+                let (pos,team,bonus,hero)=(me.pos,me.team_idx(),me.bonus,me.hero.clone());
+                let enemy=self.find_target(pos,team,2.8);
+                if let Some(t)=enemy {
+                    self.hit(t,hero_stats(&hero).1+bonus,Some(id));
+                    self.players.get_mut(&id).expect("validated").next_attack=self.tick+16;
+                    self.emit_to(id,Event::new("attack","普通攻击命中",2));
+                }else{self.emit_to(id,Event::new("miss","攻击范围内无可命中目标",2));}
+                vec![]
+            }
+            Command::Skill{slot}=>{
+                if !(1..=3).contains(&slot){return Err(RuleError::InvalidSkill);}
+                if self.tick<me.skills[slot-1] {return Err(RuleError::RateLimited);}
+                let pos=me.pos;let team=me.team_idx();let hero=me.hero.clone();
+                match (hero.as_str(),slot) {
+                    ("harmonia",1)=>{
+                        let target=self.players.values().filter(|p|p.team_idx()==team &&
+                            p.hp>0 && p.pos.distance(pos)<=4.0)
+                            .min_by_key(|p|p.hp*100/p.max_hp).map(|p|p.id);
+                        if let Some(t)=target {
+                            let p=self.players.get_mut(&t).expect("validated");
+                            p.hp=(p.hp+38).min(p.max_hp);
+                            self.emit_to(t,Event::new("heal","受到谐律治疗",1));
+                        }
+                        self.emit_to(id,Event::new("heal","释放治疗音律",1));
+                    }
+                    (_,2)=>{
+                        let p=self.players.get_mut(&id).expect("validated");
+                        p.hp=(p.hp+if hero=="guardian" {48}else{32}).min(p.max_hp);
+                        self.emit_to(id,Event::new("skill_shield","护盾回复生命",1));
+                    }
+                    ("harmonia",3)=>{
+                        let targets=self.players.values().filter(|p|p.team_idx()==team &&
+                            p.alive() && p.pos.distance(pos)<4.2).map(|p|p.id).collect::<Vec<_>>();
+                        for t in targets {
+                            let p=self.players.get_mut(&t).expect("validated");
+                            p.hp=(p.hp+50).min(p.max_hp);
+                        }
+                        self.emit_to(id,Event::new("skill_storm","团队共鸣，范围治疗完成",1));
+                    }
+                    (_,1)=>{
+                        if let Some(t)=self.find_target(pos,team,5.0) {
+                            self.hit(t,if hero=="guardian"{30}else{37},Some(id));
+                            self.emit_to(id,Event::new("skill_arrow","释放共鸣穿刺",1));
+                        }else{return Err(RuleError::InvalidInput);}
+                    }
+                    (_,3)=>{
+                        let targets=self.targets_within(pos,team,4.2);
+                        if targets.is_empty(){return Err(RuleError::InvalidInput);}
+                        for t in targets {self.hit(t,if hero=="guardian"{40}else{50},Some(id));}
+                        self.emit_to(id,Event::new("skill_storm","回声风暴，范围攻击完成",1));
+                    }
+                    _=>{}
+                };
+                self.players.get_mut(&id).expect("validated").skills[slot-1]=self.tick+
+                    match slot{1=>80,2=>200,_=>360};
+                vec![]
+            }
+            Command::Buy=>{
+                let home=if me.team=="blue"{me.pos.x<4.4}else{me.pos.x>15.6};
+                if !home{return Err(RuleError::NotAtBase);}
+                if me.gold<60{return Err(RuleError::NotEnoughGold);}
+                let p=self.players.get_mut(&id).expect("validated");
+                if p.bonus>=18{return Err(RuleError::InvalidInput);}
+                p.gold-=60;p.bonus+=6;
+                self.emit_to(id,Event::new("buy","购买战弦强化，攻击力提升",1));vec![]
+            }
+            Command::Ping=>{self.broadcast(Event::new("team_ping","队友发起战术信号",1));vec![]}
+        };
+        self.players.get_mut(&id).expect("validated").seq=seq;
+        Ok(echoed)
+    }
+    fn scan(&mut self,id:u64)->Result<Vec<Echo>,RuleError>{
+        let me=self.players.get(&id).ok_or(RuleError::UnknownPlayer)?.clone();
+        let mut echoes=vec![];
+        // Wall returns are section-binned, rather than playing 41 overlapping echoes.
+        let mut wall_bins=BTreeMap::<i32,(f64,f64)>::new();
+        for n in 0..=40 {
+            let direction=me.facing-PI/3.0+(n as f64)*PI/60.0;
+            let dest=Point{x:me.pos.x+9.0*direction.cos(),
+                           y:me.pos.y+9.0*direction.sin()};
+            for w in WALLS {
+                if w.intersects(me.pos,dest) {
+                    let mut l=0.0;let mut r=9.0;
+                    for _ in 0..24 {
+                        let mid=(l+r)*0.5;
+                        let p=me.pos.toward(dest,mid);
+                        if w.intersects(me.pos,p){r=mid;}else{l=mid;}
+                    }
+                    let sector=((angle(direction-me.facing))*3.0).round() as i32;
+                    let entry=wall_bins.entry(sector).or_insert((r,angle(direction-me.facing)));
+                    if r<entry.0{*entry=(r,angle(direction-me.facing));}
+                }
+            }
+        }
+        for (_, (d,a)) in wall_bins {
+            echoes.push(Echo{kind:"wall".into(),label:"石墙".into(),distance:d,
+                angle:a,delay_ms:(62.0*d).round() as u32});
+        }
+        let mut seen=Vec::<(u64,LastSeen)>::new();
+        for p in self.players.values() {
+            if p.id==id || !p.alive(){continue;}
+            let d=me.pos.distance(p.pos);
+            let a=angle((p.pos.y-me.pos.y).atan2(p.pos.x-me.pos.x)-me.facing);
+            if d>9.0||a.abs()>PI/3.0||!los(me.pos,p.pos){continue;}
+            echoes.push(Echo{
+                kind:if p.team==me.team{"ally"}else{"enemy"}.into(),
+                label:if p.team==me.team{"友方英雄"}else{"敌方英雄"}.into(),
+                distance:d,angle:a,delay_ms:(62.0*d).round() as u32,
+            });
+            if p.team!=me.team {
+                seen.push((p.id,LastSeen{id:p.id,name:p.name.clone(),hero:p.hero.clone(),
+                    team:p.team.clone(),pos:p.pos,hp:p.hp,max_hp:p.max_hp,
+                    expires_at:self.tick+70}));
+            }
+        }
+        for u in self.units.values().filter(|u|u.hp>0) {
+            let d=me.pos.distance(u.pos);
+            let a=angle((u.pos.y-me.pos.y).atan2(u.pos.x-me.pos.x)-me.facing);
+            if d>9.0||a.abs()>PI/3.0||!los(me.pos,u.pos){continue;}
+            let kind=match u.kind.as_str(){"creep"=>"creep","core"=>"core",_=>"tower"};
+            echoes.push(Echo{kind:kind.into(),label:match kind{
+                "creep"=>"兵线","core"=>"基地",_=>"防御塔"}.into(),
+                distance:d,angle:a,delay_ms:(62.0*d).round() as u32});
+        }
+        let d=me.pos.distance(self.altar);
+        let a=angle((self.altar.y-me.pos.y).atan2(self.altar.x-me.pos.x)-me.facing);
+        if d<9.0&&a.abs()<=PI/3.0&&los(me.pos,self.altar) {
+            echoes.push(Echo{kind:"altar".into(),label:"回声祭坛".into(),
+                distance:d,angle:a,delay_ms:(62.0*d).round() as u32});
+        }
+        for (target,last) in seen {
+            self.known.insert((id,target),(self.tick+70,last));
+        }
+        echoes.sort_by_key(|e|e.delay_ms);
+        // Cap acoustic event count to prevent auditory overload.
+        echoes.truncate(12);
+        Ok(echoes)
+    }
+    fn vulnerable_core(&self,team:usize)->bool {
+        // Enemy core is unlocked when at least one enemy tower is destroyed.
+        self.units.values().filter(|u|u.team_idx()!=team && u.kind.starts_with("tower")
+            && u.hp>0).count()<2
+    }
+    fn targets_within(&self,pos:Point,team:usize,range:f64)->Vec<u64>{
+        let mut out=Vec::new();
+        for p in self.players.values() {
+            if p.team_idx()!=team&&p.hp>0&&pos.distance(p.pos)<=range&&los(pos,p.pos){
+                out.push(p.id);
+            }
+        }
+        for u in self.units.values() {
+            if u.team_idx()!=team&&u.hp>0&&pos.distance(u.pos)<=range&&los(pos,u.pos)
+                && (u.kind!="core"||self.vulnerable_core(team)) {out.push(u.id);}
+        }
+        out
+    }
+    fn find_target(&self,pos:Point,team:usize,range:f64)->Option<u64> {
+        let mut targets=self.targets_within(pos,team,range);
+        targets.sort_by(|a,b|{
+            let score=|id:u64|{
+                let pr=if let Some(u)=self.units.get(&id){
+                    if u.kind=="creep"{0}else if u.kind=="core"{3}else{2}
+                }else{1};
+                let d=self.units.get(&id).map(|u|u.pos).or_else(||
+                    self.players.get(&id).map(|p|p.pos)).unwrap_or(pos);
+                (pr,(d.distance(pos)*1000.0) as i32)
+            };
+            score(*a).cmp(&score(*b))
+        });
+        targets.first().copied()
+    }
+    fn hit(&mut self,target:u64,damage:i32,source:Option<u64>) {
+        let boosted = source.and_then(|id|self.players.get(&id))
+            .is_some_and(|p| self.altar_owner==Some(p.team_idx())
+                && self.tick<self.altar_buff_until);
+        let damage = if boosted {(damage*5+3)/4}else{damage};
+        if let Some(p)=self.players.get_mut(&target) {
+            if p.hp<=0{return;}
+            p.hp=(p.hp-damage).max(0);
+            let dead=p.hp==0;
+            if dead {
+                p.deaths+=1;p.revive_at=self.tick+140;
+            }
+            let attacker=source;
+            if let Some(id)=attacker {
+                let pp=self.players.get(&target).expect("valid").clone();
+                self.known.insert((id,target),(self.tick+70,LastSeen{
+                    id:target,name:pp.name,hero:pp.hero,team:pp.team,pos:pp.pos,
+                    hp:pp.hp,max_hp:pp.max_hp,expires_at:self.tick+70,
+                }));
+            }
+            self.emit_to(target,Event::new(if dead{"death"}else{"hit"},
+                if dead{"你已阵亡，七秒后复活"}else{"受到敌方攻击"},if dead{0}else{1}));
+            if dead {
+                if let Some(killer)=source {self.reward(killer,100,100,true);}
+                self.broadcast(Event::new("kill","一名英雄被击败",1));
+            }
+        }else if let Some(u)=self.units.get_mut(&target){
+            if u.hp<=0{return;}
+            u.hp=(u.hp-damage).max(0);let dead=u.hp==0;
+            if dead {
+                let kind=u.kind.clone();let team=u.team.clone();
+                if let Some(killer)=source {
+                    self.reward(killer,if kind=="creep"{14}else{80},
+                        if kind=="creep"{25}else{90},false);
+                }
+                if kind.starts_with("tower"){
+                    self.broadcast(Event::new("tower_down",format!("{team} 防御塔被摧毁"),1));
+                }
+                if kind=="core"{
+                    let winner=if team=="blue"{"red"}else{"blue"};
+                    self.finish(winner);
+                }
+            }
+        }
+    }
+    fn reward(&mut self,id:u64,gold:u32,xp:u32,hero_kill:bool){
+        if let Some(p)=self.players.get_mut(&id) {
+            p.gold+=gold;p.xp+=xp;
+            if hero_kill {p.kills+=1;}
+            let needed=p.level*70;
+            if p.xp>=needed&&p.level<12{
+                p.xp-=needed;p.level+=1;
+                p.hp=(p.hp+22).min(p.max_hp);
+                self.emit_to(id,Event::new("levelup","英雄升级，生命值恢复",1));
+            }else{self.emit_to(id,Event::new("gold","获得金币与经验",2));}
+        }
+    }
+    fn finish(&mut self,winner:&str){
+        if self.phase==MatchPhase::Finished{return;}
+        self.phase=MatchPhase::Finished;self.winner=Some(winner.into());
+        let players:Vec<(u64,String)>=self.players.values().map(|p|(p.id,p.team.clone())).collect();
+        for (id,team) in players {
+            self.emit_to(id,Event::new(if team==winner{"victory"}else{"defeat"},
+                if team==winner{"胜利，敌方基地已摧毁"}else{"失败，我方基地被摧毁"},0));
+        }
+    }
+    fn spawn_wave(&mut self){
+        for team in 0..2{
+            for lane in 0..2{
+                for i in 0..2 {
+                    self.spawn_unit("creep",team,
+                        Point{x:if team==0{2.2-(i as f64)*0.4}else{17.8+(i as f64)*0.4},
+                            y:if lane==0{3.0}else{9.0}},42,lane);
+                }
+            }
+        }
+        self.broadcast(Event::new("wave","双线新兵抵达",2));
+    }
+    pub fn step(&mut self){
+        self.tick+=1;
+        if self.phase!=MatchPhase::Fighting{return;}
+        if self.tick-self.last_wave>=320{self.spawn_wave();self.last_wave=self.tick;}
+        let ids:Vec<u64>=self.players.keys().copied().collect();
+        for id in ids {
+            let p=self.players.get(&id).expect("valid").clone();
+            if p.hp==0 && p.revive_at>0 && self.tick>=p.revive_at {
+                let target=self.players.get_mut(&id).expect("valid");
+                target.hp=target.max_hp;target.pos=spawn_position(target.team_idx(),target.slot);
+                target.revive_at=0;
+                self.emit_to(id,Event::new("respawn","你已在基地复活",0));
+            }
+        }
+        self.known.retain(|_,(expiry,_)|*expiry>=self.tick);
+        // Autonomous creeps and towers: deterministic, with line-of-sight attacks.
+        let unit_ids:Vec<u64>=self.units.keys().copied().collect();
+        for id in unit_ids {
+            let unit=match self.units.get(&id){Some(u) if u.hp>0=>u.clone(),_=>continue};
+            if unit.kind=="core"{continue;}
+            let range=if unit.kind=="creep"{1.55}else{3.5};
+            let target=self.find_target(unit.pos,unit.team_idx(),range);
+            if let Some(enemy)=target {
+                if self.tick>=unit.next_attack {
+                    let damage=if unit.kind=="creep"{
+                        if self.altar_owner==Some(unit.team_idx()) &&
+                           self.tick<self.altar_buff_until {9}else{7}
+                    }else{17};
+                    self.hit(enemy,damage,None);
+                    if let Some(u)=self.units.get_mut(&id){
+                        u.next_attack=self.tick+if u.kind=="creep"{27}else{30};
+                    }
+                }
+            }else if unit.kind=="creep"{
+                let dir=if unit.team=="blue"{1.0}else{-1.0};
+                let end=if unit.team=="blue"{18.8}else{1.2};
+                let next=if (unit.pos.x-end).abs()<0.45 {
+                    unit.pos.toward(Point{x:end,y:6.0},0.05)
+                } else { Point{x:unit.pos.x+dir*0.05,y:unit.pos.y} };
+                if free(next) && let Some(u)=self.units.get_mut(&id){u.pos=next;}
+            }
+        }
+        // Central altar capture.
+        let holders=[0,1].map(|team|self.players.values().filter(|p|
+            p.team_idx()==team&&p.alive()&&p.pos.distance(self.altar)<=1.7).count());
+        if holders[0]>0&&holders[1]==0{
+            self.altar_progress[0]+=1;self.altar_progress[1]=0;
+            if self.altar_progress[0]==100{self.altar_owner=Some(0);
+                self.altar_buff_until=self.tick+800;
+                self.broadcast(Event::new("altar_claim","蓝方获得祭坛增益",1));}
+        }else if holders[1]>0&&holders[0]==0{
+            self.altar_progress[1]+=1;self.altar_progress[0]=0;
+            if self.altar_progress[1]==100{self.altar_owner=Some(1);
+                self.altar_buff_until=self.tick+800;
+                self.broadcast(Event::new("altar_claim","红方获得祭坛增益",1));}
+        }else{self.altar_progress=[0,0];}
+        if self.altar_owner.is_some() && self.tick>=self.altar_buff_until{
+            self.altar_owner=None;self.altar_progress=[0,0];self.broadcast(Event::new("altar_lost","祭坛增益结束",2));
+        }
+        self.units.retain(|_,u|u.hp>0 || u.kind!="creep");
+        if self.tick>20*60*12 {
+            let blue:i32=self.units.values().filter(|u|u.team=="blue"&&u.kind=="core").map(|u|u.hp).sum();
+            let red:i32=self.units.values().filter(|u|u.team=="red"&&u.kind=="core").map(|u|u.hp).sum();
+            self.finish(if blue>=red{"blue"}else{"red"});
+        }
+    }
+    pub fn frame(&self,id:u64)->Option<Frame>{
+        let me=self.players.get(&id)?.clone();
+        let allies=self.players.values().filter(|p|p.id!=id&&p.team==me.team)
+            .cloned().collect();
+        let enemies=self.known.iter()
+            .filter(|((viewer,_),(_,last))|*viewer==id&&last.team!=me.team)
+            .map(|(_,(_,last))|last.clone()).collect();
+        let units=self.units.values().filter(|u|{
+            if u.team==me.team||u.kind=="core"||u.kind.starts_with("tower") {return true;}
+            me.pos.distance(u.pos)<=3.0&&los(me.pos,u.pos)
+        }).cloned().collect();
+        let team_index=me.team_idx();
+        Some(Frame{tick:self.tick,phase:self.phase.label().into(),winner:self.winner.clone(),
+            me,allies,enemies,units,altar:self.altar,
+            altar_team:self.altar_owner.map(|t|side(t).into()),
+            altar_progress:(self.altar_progress[team_index] as f64/100.0).min(1.0),
+            elapsed_seconds:self.tick/20,players_connected:self.connected_count(),
+            ready_count:self.players.values().filter(|p|p.ready).count()})
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn two()->Arena{
+        let mut a=Arena::new();
+        a.join(1,"蓝方".into(),"lyra","token1".into()).unwrap();
+        a.join(2,"红方".into(),"guardian","token2".into()).unwrap();
+        a.command(1,1,Command::Ready).unwrap();
+        a.command(2,1,Command::Ready).unwrap();
+        assert_eq!(a.phase,MatchPhase::Fighting);
+        a
+    }
+    #[test]
+    fn six_player_lobby_and_ready() {
+        let mut a=Arena::new();
+        for i in 1..=6 {a.join(i,format!("人{i}"),"lyra",format!("token{i}")).unwrap();}
+        assert_eq!(a.players.values().filter(|p|p.team=="blue").count(),3);
+        assert_eq!(a.players.values().filter(|p|p.team=="red").count(),3);
+        assert!(a.join(7,"late".into(),"lyra","token7".into()).is_err());
+        for i in 1..=6{a.command(i,1,Command::Ready).unwrap();}
+        assert_eq!(a.phase,MatchPhase::Fighting);
+    }
+    #[test]
+    fn occlusion_and_last_known_position() {
+        let mut a=two();
+        let p=a.players.get_mut(&1).unwrap();p.pos=Point{x:7.6,y:5.5};p.facing=0.0;
+        a.players.get_mut(&2).unwrap().pos=Point{x:10.0,y:5.5};
+        let echoes=a.command(1,2,Command::Scan).unwrap();
+        assert!(!echoes.iter().any(|e|e.kind=="enemy"));
+        assert!(a.frame(1).unwrap().enemies.is_empty());
+        for _ in 0..48{a.step();}
+        a.players.get_mut(&1).unwrap().pos=Point{x:8.0,y:9.0};
+        a.players.get_mut(&2).unwrap().pos=Point{x:11.0,y:9.0};
+        let e=a.command(1,3,Command::Scan).unwrap();
+        assert!(e.iter().any(|h|h.kind=="enemy"));
+        let old=a.frame(1).unwrap().enemies[0].pos;
+        a.players.get_mut(&2).unwrap().pos=Point{x:13.0,y:9.0};
+        assert_eq!(a.frame(1).unwrap().enemies[0].pos,old);
+        for _ in 0..71{a.step();}
+        assert!(a.frame(1).unwrap().enemies.is_empty());
+    }
+    #[test]
+    fn attacks_and_replay_protection_and_win(){
+        let mut a=two();
+        assert_eq!(a.command(1,1,Command::Attack),Err(RuleError::InvalidSequence));
+        a.players.get_mut(&1).unwrap().pos=Point{x:12.0,y:9.0};
+        a.players.get_mut(&2).unwrap().pos=Point{x:13.7,y:9.0};
+        assert!(a.command(1,2,Command::Attack).is_ok());
+        assert!(a.command(1,3,Command::Attack)==Err(RuleError::RateLimited));
+        for u in a.units.values_mut(){if u.kind.starts_with("tower")&&u.team=="red"{u.hp=0;}}
+        let core=a.units.values().find(|u|u.kind=="core"&&u.team=="red").unwrap().id;
+        a.hit(core,400,Some(1));
+        assert_eq!(a.winner,Some("blue".into()));
+    }
+    #[test]
+    fn move_collision_limit_and_shop() {
+        let mut a=two();
+        a.players.get_mut(&1).unwrap().pos=Point{x:8.0,y:6.0};
+        assert_eq!(a.command(1,2,Command::Move{forward:1.0,strafe:0.0}),Err(RuleError::Blocked));
+        assert_eq!(a.command(1,2,Command::Move{forward:2.0,strafe:0.0}),Err(RuleError::InvalidInput));
+        a.players.get_mut(&1).unwrap().pos=Point{x:2.0,y:9.0};
+        a.players.get_mut(&1).unwrap().gold=60;
+        assert!(a.command(1,2,Command::Buy).is_ok());
+        assert_eq!(a.players.get(&1).unwrap().bonus,6);
+    }
+}

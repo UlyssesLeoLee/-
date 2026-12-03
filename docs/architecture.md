@@ -46,4 +46,4 @@ bans(account_id,reason,expires_at).
 Flutter APK/iOS/Web客户端；边缘入口TLS/WSS；Rust Matchmaker、Session Gateway、Room Workers；PostgreSQL保存账号/战绩；Redis仅匹配队列/短期票据；对象存储保存脱敏回放。可观测性：队列等待时间、P50/P95输入延时、音效丢失、扫描作弊拒绝、音频初始化失败、断线率、对局时长。灰度按协议版本与规则版本隔离。
 
 ## 已实现与未实现边界
-当前只有Flutter本地GameWorld与AcousticScene。文档中的Rust服务、账号/匹配/战绩/聊天等为正式服务目标和协议设计，不应描述为已上线。优先顺序是音频/盲测→单机规则稳定→本地局域网3v3服务器→公网联机/安全/压测。
+现有Flutter离线GameWorld和AcousticScene，另有Flutter联机大厅及WebSocket通信层；Rust `online.rs` + `server.rs` 实际提供本机访客房间、20Hz权威模拟、个性化快照与声波、基本序列/冷却安全校验、同进程断线重连。账号、匹配服务、战绩持久化、聊天和灰度部署为未来正式服务目标，不得描述为已经上线。优先顺序是音频/盲测→单机规则稳定→本地局域网3v3服务器→公网联机/安全/压测。
