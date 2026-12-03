@@ -230,15 +230,15 @@ impl Room {
                 }
                 let echoes = self.scan_for(id)?;
                 for hit in &echoes {
-                    if let Some(target) = hit.target {
-                        if let Some(p) = self.members.get(&target) {
-                            self.visibility.insert(
-                                (id, target),
-                                (self.tick + 70, VisiblePlayer {
-                                    id: p.id, team: p.team, pos: p.pos, health: p.health,
-                                }),
-                            );
-                        }
+                    if let Some(target) = hit.target
+                        && let Some(p) = self.members.get(&target)
+                    {
+                        self.visibility.insert(
+                            (id, target),
+                            (self.tick + 70, VisiblePlayer {
+                                id: p.id, team: p.team, pos: p.pos, health: p.health,
+                            }),
+                        );
                     }
                 }
                 self.members.get_mut(&id).expect("validated above").last_scan_tick =
@@ -316,7 +316,7 @@ impl Room {
                 delay_ms: (distance * 62.0).round() as u32,
             });
         }
-        output.sort_by(|a, b| a.delay_ms.cmp(&b.delay_ms));
+        output.sort_by_key(|a| a.delay_ms);
         Ok(output)
     }
     pub fn snapshot(&self, id: u64) -> Result<Snapshot, RuleError> {
