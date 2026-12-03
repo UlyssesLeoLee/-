@@ -82,3 +82,16 @@ jobs:
           flutter pub get
       - name: Unit and widget tests (bounded)
         run: timeout 180s flutter test --reporter expanded
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+      - name: Format Rust match core
+        run: cargo fmt --manifest-path server/Cargo.toml
+      - name: Test Rust authoritative rules
+        run: cargo test --manifest-path server/Cargo.toml
+      - name: Check Rust lint
+        run: cargo clippy --manifest-path server/Cargo.toml --all-targets -- -D warnings

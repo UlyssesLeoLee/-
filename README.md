@@ -38,6 +38,7 @@ W/S move forward/back; A/D strafe; Q/E rotate; Space ping; J basic attack; K son
 - [Gameplay and systems](docs/game_design.md)
 - [Requirements and acceptance criteria](docs/requirements.md)
 - [System and online architecture](docs/architecture.md)
+- [Rust authority rule core](server/README.md)
 - [Complete audio plan and verification](docs/audio_design.md)
 - [Test matrix / remaining gates](docs/test_plan.md)
 

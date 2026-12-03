@@ -1,0 +1,9 @@
+[package]
+name = "echo_front_authority"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Deterministic authoritative 3v3 combat and acoustic visibility rule core"
+
+[lib]
+path = "src/lib.rs"
