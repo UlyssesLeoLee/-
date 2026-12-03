@@ -152,7 +152,7 @@ pub struct Frame {
 #[derive(Clone, Debug)]
 pub enum Command {
     Ready, Move{forward:f64,strafe:f64}, Rotate{steps:i32},
-    Scan, Attack, Skill{slot:usize}, Buy, Ping,
+    Scan, Attack, AttackTarget{target:u64}, Skill{slot:usize}, Buy, Ping,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleError {
@@ -317,6 +317,26 @@ impl Arena {
                     self.hit(t,hero_stats(&hero).1+bonus,Some(id));
                     self.emit_to(id,Event::new("attack","普通攻击命中",2));
                 }else{self.emit_to(id,Event::new("miss","攻击没有命中已发现的目标",2));}
+                vec![]
+            }
+            Command::AttackTarget{target}=>{
+                if self.tick<me.next_attack{return Err(RuleError::RateLimited);}
+                let valid=self.targets_within(me.pos,me.team_idx(),2.8).contains(&target);
+                let perceived=if let Some(p)=self.players.get(&target){
+                    me.pos.distance(p.pos)<=0.9 ||
+                    self.known.get(&(id,target)).is_some_and(|(ttl,_)|*ttl>=self.tick)
+                }else if let Some(u)=self.units.get(&target){
+                    u.kind!="creep"||me.pos.distance(u.pos)<=1.1||
+                    self.known_units.get(&(id,target)).is_some_and(|ttl|*ttl>=self.tick)
+                }else{false};
+                let damage=hero_stats(&me.hero).1+me.bonus;
+                self.players.get_mut(&id).expect("validated").next_attack=self.tick+16;
+                if valid&&perceived{
+                    self.hit(target,damage,Some(id));
+                    self.emit_to(id,Event::new("attack","目标锁定攻击命中",2));
+                }else{
+                    self.emit_to(id,Event::new("miss","锁定目标不在合法攻击范围",2));
+                }
                 vec![]
             }
             Command::Skill{slot}=>{
@@ -908,6 +928,52 @@ mod tests {
             assert!(returns.iter().any(|e|e.target_id==Some(enemy.id)));
         }
         assert!(returns.len()<=12);
+    }
+    #[test]
+    fn explicit_lock_hits_only_perceived_targets(){
+        let mut a=two();
+        a.players.get_mut(&1).unwrap().pos=Point{x:12.0,y:9.0};
+        a.players.get_mut(&2).unwrap().pos=Point{x:13.8,y:9.0};
+        let old=a.players.get(&2).unwrap().hp;
+        a.command(1,2,Command::AttackTarget{target:2}).unwrap();
+        assert_eq!(a.players.get(&2).unwrap().hp,old);
+        a.command(1,3,Command::Scan).unwrap();
+        for _ in 0..16 {a.step();}
+        a.command(1,4,Command::AttackTarget{target:2}).unwrap();
+        assert!(a.players.get(&2).unwrap().hp<old);
+    }
+    #[test]
+    fn actual_commands_can_destroy_tower_and_core(){
+        let mut arena=two();
+        let tower=arena.units.values().find(|u|
+            u.team=="red"&&u.kind.starts_with("tower")&&u.lane==1).unwrap().id;
+        let core=arena.units.values().find(|u|u.team=="red"&&u.kind=="core").unwrap().id;
+        let own=arena.units.values().find(|u|u.team=="blue"&&u.kind=="core").unwrap().id;
+        arena.units.get_mut(&own).unwrap().hp=100000;
+        arena.players.get_mut(&2).unwrap().hp=0;
+        let hero=arena.players.get_mut(&1).unwrap();
+        hero.pos=Point{x:13.8,y:9.0};
+        hero.hp=10000;hero.max_hp=10000;
+        let mut seq=2u64;
+        for _ in 0..25 {
+            arena.command(1,seq,Command::AttackTarget{target:tower}).unwrap();
+            seq+=1;
+            for _ in 0..16{arena.step();}
+            if arena.units.get(&tower).unwrap().hp==0{break;}
+        }
+        assert_eq!(arena.units.get(&tower).unwrap().hp,0);
+        arena.players.get_mut(&1).unwrap().pos=Point{x:18.0,y:6.0};
+        for _ in 0..30 {
+            arena.command(1,seq,Command::AttackTarget{target:core}).unwrap();
+            seq+=1;
+            if arena.phase==MatchPhase::Finished{break;}
+            for _ in 0..16{arena.step();}
+            if arena.phase==MatchPhase::Finished{break;}
+        }
+        assert_eq!(arena.phase,MatchPhase::Finished);
+        assert_eq!(arena.winner,Some("blue".into()));
+        assert_eq!(arena.units.get(&core).unwrap().hp,0);
+        assert_eq!(arena.frame(1).unwrap().scoreboard.len(),2);
     }
     #[test]
     fn passive_contact_is_audible_and_loses_memory_after_exit(){
