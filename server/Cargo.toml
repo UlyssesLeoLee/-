@@ -1,6 +1,6 @@
 [package]
 name = "echo_front_authority"
-version = "0.3.0"
+version = "0.5.0"
 edition = "2024"
 publish = false
 description = "Authoritative 3v3 MOBA game server and acoustic rule core"

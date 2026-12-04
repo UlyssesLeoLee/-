@@ -2,6 +2,16 @@
 
 **Audio-first MOBA for blind and low-vision players.** Flutter online guest 3v3 rooms + offline training, original acoustic cues and a server-authoritative Rust simulation.
 
+## V0.5: tactical loadouts, perceptual target selection and team strategy
+
+- **Three equipment paths (max. three tiers per path):** 战弦 / Blade costs 60 gold and adds +6 basic-attack damage per tier; 共鸣护甲 / Armor costs 70 and mitigates 8% incoming damage per tier; 谐波棱镜 / Sonar costs 80 and expands active acoustic range by 1m and shortens scan cooldown by 0.3s per tier. All changes are server-authoritative and purchases require returning to base. Sound occlusion still applies at every sonar tier.
+- **Shared lane economy:** A nearby allied hero (within 4m) earns assist income and XP when another ally last-hits a creep or tower. The last-hit hero retains the full primary reward.
+- **Audio tactical pings:** Five whitelisted team-only calls (request help / push day lane / push moon lane / assemble at altar / defend base), individually rate limited to one every 2 seconds. The game uses its existing original team-ping sound.
+- **Acoustic target lock is truly usable:** After active scan, keyboard F or the accessible target-cycle button selects from received **enemy** echoes. The echo now carries the unit's team, preventing the UI from using stale frames or targeting allies. J or the basic-attack button sends the selected ID and Rust rechecks LOS, range, and sonar visibility.
+- **Adversarial coverage:** shop inventory caps/invalid inputs and costs, mitigation, longer sonar and wall obstruction, nearby ally rewards, ping permissions and rate limits. Testing remains a developer-playtest requirement, not proof of real-world full-blind accessibility.
+
+See [V0.5 tactics and review](docs/V0.5_design_review.md) for engineering gates and remaining release risks.
+
 ## V0.4: red-team hardening + audio-first playable beta
 
 - **Six-player quick queue**: choose `快速匹配 3v3`; server routes six guests into one room, balances 3-versus-3, and waits for everyone to ready. Direct room codes still allow 1v1 playtesting.
@@ -51,7 +61,7 @@ Because platform scaffolding is intentionally generated, this repository keeps a
 
 ### Input map
 
-In online mode W/S toggle forward/back movement, A/D toggle strafe; press again or Escape to stop; Q/E rotate; Space sonar; F lock target; J basic attack; K sonic arrow; L shield; O echo storm; I status report; B upgrade at base. All actions have named on-screen buttons intended for TalkBack and VoiceOver standard focus navigation.
+In online mode W/S toggle forward/back movement, A/D toggle strafe; press again or Escape to stop; Q/E rotate; Space sonar; F lock target; J basic attack; P tactical ping panel; H request help; K sonic arrow; L shield; O echo storm; I status report; B purchase blade; choose armor/sonar from on-screen shop at base. All actions have named on-screen buttons intended for TalkBack and VoiceOver standard focus navigation.
 
 ### Docs
 

@@ -197,13 +197,11 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   void playEchoes(List<Map<String,dynamic>> echoes,{int? scanSeq}){
     final epoch=++echoEpoch;
     // Only the server's delivered sonar contacts can enter the focus list.
-    final units=maps(frame?['units']);
     focusCandidates=echoes.where((e){
-      if(e['target_id'] is! num)return false;
-      if(e['kind']=='enemy')return true;
-      if(e['kind']=='ally'||e['kind']=='wall'||e['kind']=='altar')return false;
-      final id=(e['target_id'] as num).toInt();
-      return units.any((u)=>u['id']==id&&u['team']!=team);
+      // The echo was actually delivered; enemy affiliation comes from the
+      // authoritative echo, not a frame that may be up to 200ms older.
+      return e['target_id'] is num && e['team'] is String &&
+          e['team']!=team;
     }).toList();
     focusIndex=-1;focusAt=DateTime.now();
     audio.cancelSpeech();
@@ -260,6 +258,39 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     }else{send('attack');}
   }
   void buyItem(String kind){send('buy',{'kind':kind});}
+  static const tacticalCalls=<String,String>{
+    'help':'请求支援当前位置',
+    'day':'集中推进日线',
+    'moon':'集中推进月线',
+    'altar':'集结中央回声祭坛',
+    'defend':'保护我方基地及防御塔',
+  };
+  void tacticalPing(String call){
+    send('ping',{'call':call});
+    audio.play('team_ping');
+  }
+  void openTacticalPanel(){
+    stopMovement();
+    showModalBottomSheet<void>(
+      context:context,
+      builder:(ctx)=>SafeArea(child:Column(
+        mainAxisSize:MainAxisSize.min,
+        children:[
+          const ListTile(title:Text('团队战术信号'),
+            subtitle:Text('只能向己方队友发送预设战术指令，每两秒一次')),
+          for(final entry in tacticalCalls.entries)
+            ListTile(
+              title:Text(entry.value),
+              leading:const Icon(Icons.campaign),
+              onTap:(){
+                Navigator.pop(ctx);
+                tacticalPing(entry.key);
+              },
+            ),
+        ],
+      )),
+    );
+  }
   String itemLabel(String kind){
     final me=map(frame?['me']);
     final label=kind=='blade'?'战弦':kind=='armor'?'护甲':'棱镜';
@@ -550,7 +581,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
               hint:'每级减免百分之八受到的伤害，最多三级'),
             action(itemLabel('sonar'),()=>buyItem('sonar'),
               hint:'每级扩大声波范围一米并缩短冷却，最多三级'),
-            action('团队信号',()=>send('ping')),
+            action('团队战术指令 P',openTacticalPanel,
+              hint:'选择支援、日线、月线、祭坛或防守'),
             action(moving=='前进'?'停止前进 W':'前进 W',()=>toggleMovement('前进',1,0)),
             action(moving=='后退'?'停止后退 S':'后退 S',()=>toggleMovement('后退',-1,0)),
             action(moving=='左移'?'停止左移 A':'左移 A',()=>toggleMovement('左移',0,-1)),
@@ -593,6 +625,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
             action(skillLabel(2),()=>send('skill',{'slot':2}),hint:cooldownHint(2)),
             action(skillLabel(3),()=>send('skill',{'slot':3}),hint:cooldownHint(3)),
             action('方位导航',spatialReport),
+            action('团队战术指令',openTacticalPanel),
             action(itemLabel('blade'),()=>buyItem('blade')),
             action(itemLabel('armor'),()=>buyItem('armor')),
             action(itemLabel('sonar'),()=>buyItem('sonar')),
@@ -621,6 +654,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     else if(k==LogicalKeyboardKey.keyI)statusReport();
     else if(k==LogicalKeyboardKey.keyN)spatialReport();
     else if(k==LogicalKeyboardKey.keyB)buyItem('blade');
+    else if(k==LogicalKeyboardKey.keyP)openTacticalPanel();
+    else if(k==LogicalKeyboardKey.keyH)tacticalPing('help');
     else if(k==LogicalKeyboardKey.escape)stopMovement(announce:true);
     else return KeyEventResult.ignored;
     return KeyEventResult.handled;
