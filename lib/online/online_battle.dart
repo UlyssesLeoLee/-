@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../audio/game_audio.dart';
+import 'error_feedback_policy.dart';
 
 /// Thin online renderer: authority remains on the Rust server.
 class OnlineBattleScreen extends StatefulWidget {
@@ -30,6 +31,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   int focusIndex = -1;
   DateTime? focusAt;
   final Map<String,DateTime> lastAnnouncement = {};
+  final ErrorFeedbackPolicy errorPolicy=ErrorFeedbackPolicy();
   Timer? moveTimer;
   String moving = '';
   Map<String,dynamic>? frame;
@@ -185,12 +187,15 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         playEchoes(maps(packet['returns']),scanSeq:(packet['seq'] as num?)?.toInt());
       case 'error':
         final error=(packet['message']??'未知服务器错误').toString();
+        if(error.contains('障碍')&&moving.isNotEmpty) {
+          stopMovement();
+        }
+        final now=DateTime.now().millisecondsSinceEpoch;
+        if(!errorPolicy.shouldNotify(error,now))return;
         audio.play(error.contains('冷却')?'cooldown':'blocked');
-        if(error.contains('障碍')||error.contains('无效玩家')||
-           error.contains('房间')||error.contains('无法')) {
-          HapticFeedback.mediumImpact();
-          report(error,urgent:true);
-        }else{report(error);}
+        final speak=errorPolicy.shouldSpeak(error);
+        if(speak)HapticFeedback.mediumImpact();
+        report(error,urgent:speak);
 
     }
   }
