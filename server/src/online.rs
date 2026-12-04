@@ -994,4 +994,72 @@ mod tests {
         for _ in 0..25{a.step();}
         assert!(a.frame(1).unwrap().enemies.is_empty());
     }
+    #[test]
+    fn three_shop_paths_apply_distinct_costs_and_bounded_ranks(){
+        let mut a=two();
+        {
+            let player=a.players.get_mut(&1).unwrap();
+            player.gold=500;
+            player.pos=Point{x:2.6,y:9.0};
+        }
+        assert!(a.command(1,2,Command::Buy{kind:"armor".into()}).is_ok());
+        assert_eq!(a.players.get(&1).unwrap().armor_rank,1);
+        a.hit(1,100,None);
+        assert_eq!(a.players.get(&1).unwrap().hp,88);
+        assert!(a.command(1,3,Command::Buy{kind:"sonar".into()}).is_ok());
+        assert!(a.command(1,4,Command::Buy{kind:"blade".into()}).is_ok());
+        let p=a.players.get(&1).unwrap();
+        assert_eq!(p.bonus,6);
+        assert_eq!(p.armor_rank,1);
+        assert_eq!(p.sonar_rank,1);
+        assert_eq!(p.gold,290);
+        assert_eq!(a.command(1,5,Command::Buy{kind:"forged".into()}),
+            Err(RuleError::InvalidInput));
+        assert_eq!(a.players.get(&1).unwrap().gold,290);
+        for seq in 5..7 {
+            a.command(1,seq,Command::Buy{kind:"armor".into()})
+                .unwrap_or_else(|_|panic!("armor should upgrade through rank 3"));
+        }
+        assert_eq!(a.players.get(&1).unwrap().armor_rank,3);
+        assert_eq!(a.command(1,7,Command::Buy{kind:"armor".into()}),
+            Err(RuleError::InvalidInput));
+    }
+    #[test]
+    fn upgraded_sonar_extends_range_but_does_not_penetrate_walls(){
+        let mut a=two();
+        a.players.get_mut(&1).unwrap().gold=80;
+        a.players.get_mut(&1).unwrap().pos=Point{x:3.0,y:9.0};
+        a.players.get_mut(&2).unwrap().pos=Point{x:12.5,y:9.0};
+        let baseline=a.command(1,2,Command::Scan).unwrap();
+        assert!(!baseline.iter().any(|e|e.kind=="enemy"));
+        for _ in 0..48{a.step();}
+        a.command(1,3,Command::Buy{kind:"sonar".into()}).unwrap();
+        let upgraded=a.command(1,4,Command::Scan).unwrap();
+        assert!(upgraded.iter().any(|e|e.kind=="enemy"));
+        assert_eq!(a.players.get(&1).unwrap().next_scan,a.tick+42);
+        for _ in 0..42{a.step();}
+        a.players.get_mut(&1).unwrap().pos=Point{x:7.6,y:5.5};
+        a.players.get_mut(&2).unwrap().pos=Point{x:10.0,y:5.5};
+        let blocked=a.command(1,5,Command::Scan).unwrap();
+        assert!(!blocked.iter().any(|e|e.kind=="enemy"));
+    }
+    #[test]
+    fn nearby_team_member_receives_shared_lane_experience_without_stealing_last_hit(){
+        let mut a=Arena::new();
+        a.join(1,"射手".into(),"lyra","s1".into()).unwrap();
+        a.join(2,"敌方".into(),"guardian","s2".into()).unwrap();
+        a.join(3,"辅助".into(),"harmonia","s3".into()).unwrap();
+        for i in 1..=3{a.command(i,1,Command::Ready).unwrap();}
+        let creep=a.units.values().find(|u|u.kind=="creep"&&u.team=="red")
+            .expect("opening wave has enemies").clone();
+        a.units.get_mut(&creep.id).unwrap().hp=1;
+        a.players.get_mut(&1).unwrap().pos=creep.pos;
+        a.players.get_mut(&3).unwrap().pos=creep.pos;
+        a.hit(creep.id,5,Some(1));
+        assert_eq!(a.players.get(&1).unwrap().gold,14);
+        assert_eq!(a.players.get(&3).unwrap().gold,5);
+        assert_eq!(a.players.get(&3).unwrap().xp,10);
+        assert_eq!(a.players.get(&2).unwrap().gold,0);
+    }
+
 }
