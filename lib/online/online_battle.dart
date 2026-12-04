@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../audio/game_audio.dart';
+import 'error_feedback_policy.dart';
 
 /// Thin online renderer: authority remains on the Rust server.
 class OnlineBattleScreen extends StatefulWidget {
@@ -26,7 +27,11 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   bool audioError = false;
   int sequence = 0, echoEpoch = 0;
   final Map<int,DateTime> scanStarted = {};
+  List<Map<String,dynamic>> focusCandidates = [];
+  int focusIndex = -1;
+  DateTime? focusAt;
   final Map<String,DateTime> lastAnnouncement = {};
+  final ErrorFeedbackPolicy errorPolicy=ErrorFeedbackPolicy();
   Timer? moveTimer;
   String moving = '';
   Map<String,dynamic>? frame;
@@ -182,17 +187,28 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         playEchoes(maps(packet['returns']),scanSeq:(packet['seq'] as num?)?.toInt());
       case 'error':
         final error=(packet['message']??'未知服务器错误').toString();
+        if(error.contains('障碍')&&moving.isNotEmpty) {
+          stopMovement();
+        }
+        final now=DateTime.now().millisecondsSinceEpoch;
+        if(!errorPolicy.shouldNotify(error,now))return;
         audio.play(error.contains('冷却')?'cooldown':'blocked');
-        if(error.contains('障碍')||error.contains('无效玩家')||
-           error.contains('房间')||error.contains('无法')) {
-          HapticFeedback.mediumImpact();
-          report(error,urgent:true);
-        }else{report(error);}
+        final speak=errorPolicy.shouldSpeak(error);
+        if(speak)HapticFeedback.mediumImpact();
+        report(error,urgent:speak);
 
     }
   }
   void playEchoes(List<Map<String,dynamic>> echoes,{int? scanSeq}){
     final epoch=++echoEpoch;
+    // Only the server's delivered sonar contacts can enter the focus list.
+    focusCandidates=echoes.where((e){
+      // The echo was actually delivered; enemy affiliation comes from the
+      // authoritative echo, not a frame that may be up to 200ms older.
+      return e['target_id'] is num && e['team'] is String &&
+          e['team']!=team;
+    }).toList();
+    focusIndex=-1;focusAt=DateTime.now();
     audio.cancelSpeech();
     final started=scanSeq==null?null:scanStarted.remove(scanSeq);
     final elapsed=started==null?0:DateTime.now().difference(started).inMilliseconds;
@@ -219,10 +235,82 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       if(mounted&&echoEpoch==epoch)unawaited(audio.speak(text));
     });
   }
+  void selectTarget(){
+    final now=DateTime.now();
+    if(focusCandidates.isEmpty){
+      report('本次声波没有可锁定的敌方单位，请改变方向再次探测',urgent:true);
+      return;
+    }
+    if(focusAt==null||now.difference(focusAt!).inMilliseconds>3500){
+      focusCandidates=[];focusIndex=-1;
+      report('声波目标已过期，请重新扫描',urgent:true);
+      return;
+    }
+    focusIndex=(focusIndex+1)%focusCandidates.length;
+    final unit=focusCandidates[focusIndex];
+    final bearing=(unit['angle'] as num?)?.toDouble()??0;
+    final dist=(unit['distance'] as num?)?.toDouble()??0;
+    final direction=bearing< -math.pi/6?'左前方':
+      bearing>math.pi/6?'右前方':'正前方';
+    audio.play('focus');
+    report('锁定目标 '+(unit['label']??'单位').toString()+
+      '，'+direction+'，'+dist.toStringAsFixed(1)+'米',urgent:true);
+  }
+  void attackFocused(){
+    if(focusIndex>=0&&focusIndex<focusCandidates.length&&
+      focusAt!=null&&DateTime.now().difference(focusAt!).inMilliseconds<=3500){
+      send('attack',{'target_id':focusCandidates[focusIndex]['target_id']});
+    }else{send('attack');}
+  }
+  void buyItem(String kind){send('buy',{'kind':kind});}
+  static const tacticalCalls=<String,String>{
+    'help':'请求支援当前位置',
+    'day':'集中推进日线',
+    'moon':'集中推进月线',
+    'altar':'集结中央回声祭坛',
+    'defend':'保护我方基地及防御塔',
+  };
+  void tacticalPing(String call){
+    send('ping',{'call':call});
+    audio.play('team_ping');
+  }
+  void openTacticalPanel(){
+    stopMovement();
+    showModalBottomSheet<void>(
+      context:context,
+      builder:(ctx)=>SafeArea(child:Column(
+        mainAxisSize:MainAxisSize.min,
+        children:[
+          const ListTile(title:Text('团队战术信号'),
+            subtitle:Text('只能向己方队友发送预设战术指令，每两秒一次')),
+          for(final entry in tacticalCalls.entries)
+            ListTile(
+              title:Text(entry.value),
+              leading:const Icon(Icons.campaign),
+              onTap:(){
+                Navigator.pop(ctx);
+                tacticalPing(entry.key);
+              },
+            ),
+        ],
+      )),
+    );
+  }
+  String itemLabel(String kind){
+    final me=map(frame?['me']);
+    final label=kind=='blade'?'战弦':kind=='armor'?'护甲':'棱镜';
+    final price=kind=='blade'?60:kind=='armor'?70:80;
+    final rank=kind=='blade'
+      ?(((me?['bonus'] as num?)?.toInt()??0)~/6)
+      :kind=='armor'?((me?['armor_rank'] as num?)?.toInt()??0)
+      :((me?['sonar_rank'] as num?)?.toInt()??0);
+    return '$label $rank/3 · ${price}金币';
+  }
   void send(String type,[Map<String,dynamic> params=const {}]){
     if(!connected || socket==null){report('尚未进入联机房间');return;}
     final next=++sequence;
     if(type=='scan'){
+      focusCandidates=[];focusIndex=-1;
       scanStarted[next]=DateTime.now();
       if(scanStarted.length>8)scanStarted.remove(scanStarted.keys.first);
       audio.cancelSpeech();
@@ -256,6 +344,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       '。房间在线 '+(frame?['players_connected']??0).toString()+
       '，已准备 '+(frame?['ready_count']??0).toString()+'/'+
       (frame?['required_players']??2).toString()+
+      '。装备 战弦'+(me['bonus']??0).toString()+
+      '点，护甲'+(me['armor_rank']??0).toString()+'级，棱镜'+
+      (me['sonar_rank']??0).toString()+'级'+
       '。状态 '+(frame?['phase']??'waiting').toString()+
       (frame?['phase']=='fighting'?cooldownSummary:'');
   }
@@ -361,9 +452,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   static const _guideText=<String>[
     '第一课：这是听觉优先的双路 MOBA。敌我位置不靠屏幕地图猜测，先按声波扫描，再根据方位和距离判断目标。',
     '第二课：点击前进、后退或左右移动会开始持续移动，再次点击相同方向或按停止移动即可停下。转向每次三十度。',
-    '第三课：声波可以在前方一百二十度探测九米。墙体会反射声波并阻挡墙后单位，左中右可由声像和方向语音辨别。',
+    '第三课：声波在前方一百二十度探测九米。升级棱镜最多可增加三米探测距离，但仍不能穿墙。扫描后按切换锁定目标选择攻击对象。',
     '第四课：技能一是角色专属攻击或治疗，技能二回复生命，技能三是终极技。技能有冷却。普通攻击必须先发现目标，或与敌人发生近距离接触。',
-    '第五课：与队友推动日线和月线兵线，摧毁至少一座敌方防御塔，再攻击敌方基地。祭坛需要五秒控制。可随时查询战况和空间导航。祝你好运。',
+    '第五课：与队友推动日线和月线兵线。附近友方击杀小兵也会提供协同成长。在基地购买战弦、护甲或棱镜。先摧毁敌塔再攻击敌方基地。可随时查询战况与空间导航。',
   ];
   Future<void> guide() async {
     if(!audio.ready) {
@@ -489,8 +580,14 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
             crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             action('战况 I',statusReport),
             action('方位导航 N',spatialReport),
-            action('购买 B',()=>send('buy')),
-            action('团队信号',()=>send('ping')),
+            action(itemLabel('blade')+' B',()=>buyItem('blade'),
+              hint:'每级提高普攻伤害六点，最多三级'),
+            action(itemLabel('armor'),()=>buyItem('armor'),
+              hint:'每级减免百分之八受到的伤害，最多三级'),
+            action(itemLabel('sonar'),()=>buyItem('sonar'),
+              hint:'每级扩大声波范围一米并缩短冷却，最多三级'),
+            action('团队战术指令 P',openTacticalPanel,
+              hint:'选择支援、日线、月线、祭坛或防守'),
             action(moving=='前进'?'停止前进 W':'前进 W',()=>toggleMovement('前进',1,0)),
             action(moving=='后退'?'停止后退 S':'后退 S',()=>toggleMovement('后退',-1,0)),
             action(moving=='左移'?'停止左移 A':'左移 A',()=>toggleMovement('左移',0,-1)),
@@ -504,7 +601,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
             crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             action('声波探测 Space',()=>send('scan'),
               hint:'墙体遮挡后方敌人，120度声波扇区',prominent:true),
-            action('普攻 J',()=>send('attack')),
+            action('切换声波目标 F',selectTarget,
+              hint:'根据最近一次回声选择合法敌人'),
+            action('普攻 J',attackFocused),
             action(skillLabel(1)+' K',()=>send('skill',{'slot':1}),hint:cooldownHint(1)),
             action(skillLabel(2)+' L',()=>send('skill',{'slot':2}),hint:cooldownHint(2)),
             action(skillLabel(3)+' O',()=>send('skill',{'slot':3}),hint:cooldownHint(3)),
@@ -525,12 +624,16 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           ])),
           Expanded(child:Column(children:[
             action('声波探测',()=>send('scan'),prominent:true),
-            action('普攻',()=>send('attack')),
+            action('切换锁定目标',selectTarget),
+            action('普攻',attackFocused),
             action(skillLabel(1),()=>send('skill',{'slot':1}),hint:cooldownHint(1)),
             action(skillLabel(2),()=>send('skill',{'slot':2}),hint:cooldownHint(2)),
             action(skillLabel(3),()=>send('skill',{'slot':3}),hint:cooldownHint(3)),
             action('方位导航',spatialReport),
-            action('装备购买',()=>send('buy')),
+            action('团队战术指令',openTacticalPanel),
+            action(itemLabel('blade'),()=>buyItem('blade')),
+            action(itemLabel('armor'),()=>buyItem('armor')),
+            action(itemLabel('sonar'),()=>buyItem('sonar')),
           ])),
         ]),
       ]));
@@ -548,13 +651,16 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     else if(k==LogicalKeyboardKey.keyQ)send('rotate',{'steps':-1});
     else if(k==LogicalKeyboardKey.keyE)send('rotate',{'steps':1});
     else if(k==LogicalKeyboardKey.space)send('scan');
-    else if(k==LogicalKeyboardKey.keyJ)send('attack');
+    else if(k==LogicalKeyboardKey.keyF)selectTarget();
+    else if(k==LogicalKeyboardKey.keyJ)attackFocused();
     else if(k==LogicalKeyboardKey.keyK)send('skill',{'slot':1});
     else if(k==LogicalKeyboardKey.keyL)send('skill',{'slot':2});
     else if(k==LogicalKeyboardKey.keyO)send('skill',{'slot':3});
     else if(k==LogicalKeyboardKey.keyI)statusReport();
     else if(k==LogicalKeyboardKey.keyN)spatialReport();
-    else if(k==LogicalKeyboardKey.keyB)send('buy');
+    else if(k==LogicalKeyboardKey.keyB)buyItem('blade');
+    else if(k==LogicalKeyboardKey.keyP)openTacticalPanel();
+    else if(k==LogicalKeyboardKey.keyH)tacticalPing('help');
     else if(k==LogicalKeyboardKey.escape)stopMovement(announce:true);
     else return KeyEventResult.ignored;
     return KeyEventResult.handled;

@@ -32,7 +32,7 @@ enum ClientMessage {
     Ready{seq:u64},Move{seq:u64,forward:f64,strafe:f64},
     Rotate{seq:u64,steps:i32},Scan{seq:u64},
     Attack{seq:u64,target_id:Option<u64>},Skill{seq:u64,slot:usize},
-    Buy{seq:u64},Ping{seq:u64},
+    Buy{seq:u64,kind:Option<String>},Ping{seq:u64,call:Option<String>},
 }
 fn validate_room(room:&str)->Option<String>{
     if !(3..=28).contains(&room.len()) || !room.chars().all(
@@ -53,8 +53,12 @@ fn parse_command(message:ClientMessage)->Option<(u64,Command)>{
         ClientMessage::Attack{seq,target_id}=>Some((seq,
             match target_id{Some(id)=>Command::AttackTarget{target:id},None=>Command::Attack})),
         ClientMessage::Skill{seq,slot}=>Some((seq,Command::Skill{slot})),
-        ClientMessage::Buy{seq}=>Some((seq,Command::Buy)),
-        ClientMessage::Ping{seq}=>Some((seq,Command::Ping)),
+        ClientMessage::Buy{seq,kind}=>Some((seq,Command::Buy{
+            kind:kind.unwrap_or_else(||"blade".into())
+        })),
+        ClientMessage::Ping{seq,call}=>Some((seq,Command::Ping{
+            call:call.unwrap_or_else(||"help".into())
+        })),
         ClientMessage::Join{..}=>None,
     }
 }
