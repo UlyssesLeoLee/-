@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../audio/game_audio.dart';
 import 'error_feedback_policy.dart';
+import 'motion_cue_gate.dart';
 
 /// Thin online renderer: authority remains on the Rust server.
 class OnlineBattleScreen extends StatefulWidget {
@@ -33,6 +34,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   DateTime? focusAt;
   final Map<String,DateTime> lastAnnouncement = {};
   final ErrorFeedbackPolicy errorPolicy=ErrorFeedbackPolicy();
+  final MotionCueGate motionCue=MotionCueGate();
   Timer? moveTimer;
   String moving = '';
   Map<String,dynamic>? frame;
@@ -99,6 +101,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   void lost(String text){
     if(!mounted)return;
     stopMovement();
+    focusCandidates=[];focusIndex=-1;focusAt=null;
     setState((){connected=false;prepared=false;connecting=false;});
     report(text,urgent:true);
   }
@@ -111,6 +114,12 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     if(announce&&stopped)report('移动已停止',urgent:true);
   }
   void toggleMovement(String direction,double forward,double strafe){
+    if(frame?['phase']!='fighting'){
+      report('对局尚未开始，先等待双方准备',urgent:true);return;
+    }
+    if(((map(frame?['me'])?['hp'] as num?)?.toInt()??0)<=0){
+      report('英雄已经阵亡，请等待复活',urgent:true);return;
+    }
     if(moving==direction){stopMovement(announce:true);return;}
     stopMovement();
     moving=direction;
@@ -147,6 +156,30 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       case 'frame':
         final data=map(packet['data']);if(data==null)return;
         final old=frame?['phase'];
+        final previousMe=map(frame?['me']);
+        final currentMe=map(data['me']);
+        final previousPos=map(previousMe?['pos']);
+        final currentPos=map(currentMe?['pos']);
+        final active=old=='fighting'&&data['phase']=='fighting'&&
+          ((previousMe?['hp'] as num?)?.toInt()??0)>0 &&
+          ((currentMe?['hp'] as num?)?.toInt()??0)>0;
+        if(previousPos!=null&&currentPos!=null){
+          double number(Map<String,dynamic> m,String k)=>
+              (m[k] as num?)?.toDouble()??0.0;
+          if(motionCue.confirmedStep(
+            fighting:active,moving:moving.isNotEmpty,
+            oldX:number(previousPos,'x'),oldY:number(previousPos,'y'),
+            x:number(currentPos,'x'),y:number(currentPos,'y'),
+            nowMs:DateTime.now().millisecondsSinceEpoch)){
+            audio.play('step',gain:.45);
+          }
+        }
+        if(previousMe!=null&&currentMe!=null&&
+            motionCue.confirmedTurn(fighting:active,
+              previous:(previousMe['facing'] as num?)?.toDouble()??0,
+              current:(currentMe['facing'] as num?)?.toDouble()??0)){
+          audio.play('turn',gain:.7);
+        }
         setState(()=>frame=data);
         if(data['phase']!='fighting' ||
             ((map(data['me'])?['hp'] as num?)?.toInt()??0)<=0) {
@@ -312,6 +345,16 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   }
   void send(String type,[Map<String,dynamic> params=const {}]){
     if(!connected || socket==null){report('尚未进入联机房间');return;}
+    if(type!='ready'&&frame?['phase']!='fighting'){
+      report('对战还未开始，请先等待玩家准备',urgent:true);return;
+    }
+    if(type=='scan'){
+      final cooling=(frame?['scan_cooldown'] as num?)?.toDouble()??0;
+      if(cooling>.15){
+        report('声波还需冷却'+cooling.toStringAsFixed(1)+'秒',urgent:true);
+        return;
+      }
+    }
     final next=++sequence;
     if(type=='scan'){
       focusCandidates=[];focusIndex=-1;
