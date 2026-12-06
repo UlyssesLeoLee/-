@@ -2,6 +2,15 @@
 
 **Audio-first MOBA for blind and low-vision players.** Flutter online guest 3v3 rooms + offline training, original acoustic cues and a server-authoritative Rust simulation.
 
+## V0.5.1: three-round adversarial audit hardening
+
+- **Round 1 — server trust and lifecycle:** pending rooms continue aging when every socket disconnects, so a stale seat can be reclaimed after 30 seconds; malformed protocol messages now count toward per-socket rate limits, and failed valid commands consume their sequence IDs to prohibit replay.
+- **Round 2 — blind-first audio:** actual server-confirmed movement and turning trigger bounded footsteps / turn cues; urgent death/base warnings invalidate pending sonar narration; waiting-room controls no longer falsely announce movement or simulate a valid scan in known cooldown.
+- **Round 3 — regression gates:** Rust arena and gateway tests, real WebSocket replay/invalid-protocol tests, and deterministic Dart audio-gating tests added. Each claim is conditional on the corresponding successful GitHub Actions run.
+- **Release caveat:** browser Origin allowlisting and guest-room throttling are not production identity or anti-abuse. 3D binaural/HRTF and real blind-user listening evaluations are still pending.
+
+See [V0.5.1 adversarial findings](docs/V0.5.1_adversarial_audit.md) for audit status and remaining risks.
+
 ## V0.5: tactical loadouts, perceptual target selection and team strategy
 
 - **Three equipment paths (max. three tiers per path):** 战弦 / Blade costs 60 gold and adds +6 basic-attack damage per tier; 共鸣护甲 / Armor costs 70 and mitigates 8% incoming damage per tier; 谐波棱镜 / Sonar costs 80 and expands active acoustic range by 1m and shortens scan cooldown by 0.3s per tier. All changes are server-authoritative and purchases require returning to base. Sound occlusion still applies at every sonar tier.

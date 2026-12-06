@@ -175,6 +175,19 @@ async fn connection(stream:WebSocket,state:ServerState){
                     Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,
                     _=>continue,
                 };
+                // Account for ALL messages, including malformed JSON.
+                // A hostile socket must not bypass the per-connection quota.
+                if command_window.elapsed()>=Duration::from_secs(1){
+                    command_window=Instant::now();command_count=0;abuse=0;
+                }
+                command_count+=1;
+                if command_count>24 {
+                    abuse+=1;
+                    if abuse>10 {break;}
+                    if send_json(&mut write,json!({"type":"error",
+                        "message":"操作频率过高，请降低请求速度"})).await.is_err(){break;}
+                    continue;
+                }
                 let parsed:ClientMessage=match serde_json::from_str(&message){
                     Ok(p)=>p,Err(_)=>{
                         if send_json(&mut write,json!({"type":"error",
@@ -188,17 +201,6 @@ async fn connection(stream:WebSocket,state:ServerState){
                     continue;
                 };
                 let is_scan=matches!(cmd,Command::Scan);
-                if command_window.elapsed()>=Duration::from_secs(1){
-                    command_window=Instant::now();command_count=0;abuse=0;
-                }
-                command_count+=1;
-                if command_count>24 {
-                    abuse+=1;
-                    if abuse>10 {break;}
-                    if send_json(&mut write,json!({"type":"error",
-                        "message":"操作频率过高，请降低请求速度"})).await.is_err(){break;}
-                    continue;
-                }
                 let result={arena.lock().await.command(id,seq,cmd)};
                 match result{
                     Ok(echoes)=>{

@@ -168,6 +168,24 @@ def main(port):
                     client.close()
                 except OSError:
                     pass
+        # Malformed command types must count against the socket's rate budget.
+        malicious=Client(port)
+        try:
+            malicious.send({"type":"join","room":"malformed-test",
+                "name":"恶意客户端","hero":"lyra","resume_token":None})
+            malicious.until("welcome")
+            for i in range(27):
+                malicious.send({"type":"__not_a_valid_command__","seq":i+1})
+            throttled=False
+            for _ in range(60):
+                message=malicious.recv()
+                if message.get("type")=="error" and "频率过高" in message.get("message",""):
+                    throttled=True
+                    break
+            assert throttled,"invalid protocol messages bypassed socket rate limit"
+        finally:
+            malicious.close()
+        print("PASS: rejected-sequence replay, invalid-protocol throttling, reconnect and 6-player match")
         print("PASS: WebSocket handshake, teams, ready, battle, sonar, replay rejection, reconnect")
     finally:
         try:

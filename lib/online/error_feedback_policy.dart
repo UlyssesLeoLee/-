@@ -16,3 +16,13 @@ class ErrorFeedbackPolicy {
     error.contains('房间') || error.contains('无效') ||
     error.contains('尚未') || error.contains('范围');
 }
+
+/// Prevents a late, low-priority sonar report from speaking over an urgent
+/// death/base-attack notice. Token invalidation is pure and testable.
+class PriorityCueEpoch {
+  int _epoch=0;
+  int get current=>_epoch;
+  int beginSonar()=>++_epoch;
+  void interrupt(){_epoch++;}
+  bool valid(int ticket)=>ticket==_epoch;
+}

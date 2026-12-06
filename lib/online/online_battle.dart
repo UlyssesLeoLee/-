@@ -25,7 +25,8 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   String team = '', token = '';
   bool connected = false, connecting = false, prepared = false;
   bool audioError = false;
-  int sequence = 0, echoEpoch = 0;
+  int sequence = 0;
+  final PriorityCueEpoch cueEpoch=PriorityCueEpoch();
   final Map<int,DateTime> scanStarted = {};
   List<Map<String,dynamic>> focusCandidates = [];
   int focusIndex = -1;
@@ -37,7 +38,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
   Map<String,dynamic>? frame;
   @override
   void dispose() {
-    echoEpoch++;
+    cueEpoch.interrupt();
     moveTimer?.cancel();
     unawaited(subscription?.cancel() ?? Future<void>.value());
     unawaited(socket?.sink.close() ?? Future<void>.value());
@@ -52,6 +53,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     if(!mounted)return;
     setState(()=>notice=message);
     if(urgent){
+      // A death, base attack, or user-requested urgent message outranks
+      // pending sonar speech and low-priority ambient echoes.
+      cueEpoch.interrupt();
       HapticFeedback.heavyImpact();
       unawaited(audio.speak(message,interrupt:true));
     }
@@ -174,9 +178,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
             final previous=lastAnnouncement[cue];
             if(previous==null||now.difference(previous).inSeconds>=2){
               lastAnnouncement[cue]=now;
-              final scan=echoEpoch;
+              final scan=cueEpoch.current;
               Future.delayed(const Duration(milliseconds:350),(){
-                if(mounted&&scan==echoEpoch){
+                if(mounted&&cueEpoch.valid(scan)){
                   unawaited(audio.speak(message));
                 }
               });
@@ -200,7 +204,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     }
   }
   void playEchoes(List<Map<String,dynamic>> echoes,{int? scanSeq}){
-    final epoch=++echoEpoch;
+    final epoch=cueEpoch.beginSonar();
     // Only the server's delivered sonar contacts can enter the focus list.
     focusCandidates=echoes.where((e){
       // The echo was actually delivered; enemy affiliation comes from the
@@ -223,7 +227,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
       spoken.add(direction+(e['label']??kind).toString()+
         ' '+distance.toStringAsFixed(1)+'米');
       Future.delayed(Duration(milliseconds:(delay-elapsed).clamp(0,1500)),(){
-        if(!mounted||echoEpoch!=epoch)return;
+        if(!mounted||!cueEpoch.valid(epoch))return;
         audio.play(kind,pan:math.sin(bearing)*.9,
           gain:(.95-distance*.065).clamp(.22,1.0));
       });
@@ -232,7 +236,7 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
     final text=echoes.isEmpty?'前方未发现回声':'声波反馈：'+spoken.take(5).join('；');
     report(text);
     Future.delayed(const Duration(milliseconds:1250),(){
-      if(mounted&&echoEpoch==epoch)unawaited(audio.speak(text));
+      if(mounted&&cueEpoch.valid(epoch))unawaited(audio.speak(text));
     });
   }
   void selectTarget(){
