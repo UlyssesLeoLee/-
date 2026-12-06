@@ -51,6 +51,11 @@ class Client:
         header.extend(mask)
         self.s.sendall(bytes(header) + bytes(v ^ mask[i % 4]
                             for i, v in enumerate(data)))
+    def send_binary(self, data=b'ignored'):
+        mask = os.urandom(4)
+        assert len(data) < 126
+        self.s.sendall(bytes([0x82, len(data) | 0x80]) + mask +
+                       bytes(v ^ mask[i % 4] for i, v in enumerate(data)))
     def recv(self):
         first, second = self.reader.read(2)
         opcode = first & 0x0F
@@ -185,6 +190,22 @@ def main(port):
             assert throttled,"invalid protocol messages bypassed socket rate limit"
         finally:
             malicious.close()
+        binary=Client(port)
+        try:
+            binary.send({"type":"join","room":"binary-limit",
+                "name":"二进制攻击","hero":"lyra","resume_token":None})
+            binary.until("welcome")
+            for _ in range(27):
+                binary.send_binary(b'abuse')
+            limited=False
+            for _ in range(45):
+                message=binary.recv()
+                if message.get("type")=="error" and "频率过高" in message.get("message",""):
+                    limited=True
+                    break
+            assert limited,"binary frames bypassed per-socket throttle"
+        finally:
+            binary.close()
         print("PASS: rejected-sequence replay, invalid-protocol throttling, reconnect and 6-player match")
         print("PASS: WebSocket handshake, teams, ready, battle, sonar, replay rejection, reconnect")
     finally:

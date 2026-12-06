@@ -24,6 +24,8 @@ class AuditWiringTest(unittest.TestCase):
         a=s.index("command_count+=1;")
         b=s.index("let parsed:ClientMessage=match serde_json::from_str(&message)")
         self.assertLess(a,b)
+        # Even binary frames are counted before the packet is identified as Text.
+        self.assertLess(a,s.index("let message=match packet{"))
 
     def test_acoustic_motion_cues_use_confirmed_server_frame(self):
         s=self.text("lib/online/online_battle.dart")

@@ -170,13 +170,13 @@ async fn connection(stream:WebSocket,state:ServerState){
     loop{
         tokio::select!{
             item=read.next()=>{
-                let message=match item{
-                    Some(Ok(Message::Text(data)))=>data,
+                let packet=match item{
                     Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,
-                    _=>continue,
+                    Some(Ok(packet))=>packet,
                 };
-                // Account for ALL messages, including malformed JSON.
-                // A hostile socket must not bypass the per-connection quota.
+                // Count every non-close frame, including malformed text, binary
+                // and control frames, before choosing any protocol parser.
+                // This prevents a socket from bypassing quotas with binary floods.
                 if command_window.elapsed()>=Duration::from_secs(1){
                     command_window=Instant::now();command_count=0;abuse=0;
                 }
@@ -188,6 +188,10 @@ async fn connection(stream:WebSocket,state:ServerState){
                         "message":"操作频率过高，请降低请求速度"})).await.is_err(){break;}
                     continue;
                 }
+                let message=match packet{
+                    Message::Text(data)=>data,
+                    _=>continue,
+                };
                 let parsed:ClientMessage=match serde_json::from_str(&message){
                     Ok(p)=>p,Err(_)=>{
                         if send_json(&mut write,json!({"type":"error",
