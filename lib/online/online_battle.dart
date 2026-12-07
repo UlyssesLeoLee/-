@@ -152,7 +152,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           if(last>sequence)sequence=last;
         });
         audio.play('ui_confirm');
-        report('进入房间成功，'+(team=='blue'?'蓝队':'红队')+'，请按准备',urgent:true);
+        report('进入房间成功，'+(team=='blue'?'蓝队':'红队')+
+          (room.text.startsWith('practice-')?'，五名AI已补位':'')+
+          '，请按准备',urgent:true);
       case 'frame':
         final data=map(packet['data']);if(data==null)return;
         final old=frame?['phase'];
@@ -560,6 +562,10 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         room.text='quick';joinRoom();
       },icon:const Icon(Icons.groups),
         label:const Text('快速匹配 3v3（凑齐六人再开始）')),
+      OutlinedButton.icon(onPressed:connecting?null:(){
+        room.text='practice';joinRoom();
+      },icon:const Icon(Icons.smart_toy),
+        label:const Text('单人练习 3v3（五名服务器AI补位）')),
       TextButton.icon(onPressed:guide,icon:const Icon(Icons.hearing),
         label:const Text('新手语音引导（共五课）')),
       TextButton.icon(onPressed:openAudioLab,icon:const Icon(Icons.tune),

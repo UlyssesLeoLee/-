@@ -77,7 +77,7 @@ pub struct Player {
     pub id: u64, pub name: String, pub team: String, pub hero: String,
     pub pos: Point, pub facing: f64, pub hp: i32, pub max_hp: i32,
     pub level: u32, pub gold: u32, pub kills: u32, pub deaths: u32,
-    pub ready: bool, pub connected: bool, pub bonus: i32,
+    pub ready: bool, pub connected: bool, pub bot: bool, pub bonus: i32,
     pub armor_rank:u8, pub sonar_rank:u8,
     #[serde(skip)] pub secret: String, #[serde(skip)] pub seq: u64,
     #[serde(skip)] pub next_move: u64, #[serde(skip)] pub next_attack: u64,
@@ -96,7 +96,7 @@ impl Player {
             id,name, team:side(team).into(), hero:h.into(),
             pos:spawn_position(team,slot),facing:if team==0 {0.0}else{PI},
             hp:max_hp,max_hp,level:1,gold:0,kills:0,deaths:0,ready:false,
-            connected:true,bonus:0,armor_rank:0,sonar_rank:0,secret,seq:0,next_move:0,next_attack:0,
+            connected:true,bot:false,bonus:0,armor_rank:0,sonar_rank:0,secret,seq:0,next_move:0,next_attack:0,
             next_scan:0,next_ping:0,skills:[0;3],revive_at:0,xp:0,slot,disconnected_at:None,
         }
     }
@@ -214,6 +214,24 @@ impl Arena {
         a.required_players=6;
         a
     }
+    /// Practice seats cannot be resumed by guests: bot secrets are empty.
+    /// One human and five deterministic server-controlled AI fighters form 3v3.
+    pub fn add_practice_bots(&mut self)->Result<(),&'static str>{
+        if self.phase!=MatchPhase::Waiting||self.players.len()!=1||
+            self.players.values().any(|p|p.bot){
+            return Err("练习模式仅允许一名真人玩家");
+        }
+        self.required_players=6;
+        for n in 0..5{
+            let id=1_000_000_000u64+n;
+            let role=match n%3{0=>"guardian",1=>"harmonia",_=>"lyra"};
+            self.join(id,format!("AI队员{}",n+1),role,"".into())?;
+            let p=self.players.get_mut(&id).expect("AI just joined");
+            p.bot=true;
+            p.ready=true;
+        }
+        Ok(())
+    }
     fn spawn_unit(&mut self,kind:&str,t:usize,pos:Point,hp:i32,lane:usize) {
         let id=self.next_unit;self.next_unit+=1;
         self.units.insert(id,Unit{id,kind:kind.into(),team:side(t).into(),
@@ -248,7 +266,8 @@ impl Arena {
         self.broadcast(Event::new("recon_stale","有玩家断线，可用重连口令返回",1));
     }
     pub fn connected_count(&self)->usize {
-        self.players.values().filter(|p|p.connected).count()
+        // A simulated AI cannot keep an empty room alive indefinitely.
+        self.players.values().filter(|p|p.connected&&!p.bot).count()
     }
     pub fn emit_to(&mut self,id:u64,e:Event) {
         let queue=self.events.entry(id).or_default();
@@ -695,6 +714,74 @@ impl Arena {
         }
         self.broadcast(Event::new("wave","双线新兵抵达",2));
     }
+    /// Shared rule engine, not a separate mock client. AI attacks are gated by
+    /// the same scan memory, LOS, cooldown and attack commands as a human.
+    fn step_practice_bots(&mut self){
+        if self.phase!=MatchPhase::Fighting || self.tick%5!=0{return;}
+        let bots:Vec<u64>=self.players.values().filter(|p|p.bot)
+            .map(|p|p.id).collect();
+        for id in bots {
+            let bot=match self.players.get(&id){
+                Some(p) if p.alive()=>p.clone(),_=>continue
+            };
+            // Sense periodically using the same geometry and output cap.
+            if self.tick>=bot.next_scan{
+                if self.scan(id).is_ok(){
+                    if let Some(p)=self.players.get_mut(&id){
+                        p.next_scan=self.tick+48;
+                    }
+                }
+            }
+            let current=match self.players.get(&id){Some(p)=>p.clone(),None=>continue};
+            if current.hp*2<current.max_hp && self.tick>=current.skills[1]{
+                let _=self.command(id,current.seq+1,Command::Skill{slot:2});
+                continue;
+            }
+            if let Some(target)=self.find_perceived_target(id,5.0){
+                let distance=self.players.get(&target).map(|p|p.pos)
+                    .or_else(||self.units.get(&target).map(|u|u.pos))
+                    .map(|pos|pos.distance(current.pos)).unwrap_or(f64::MAX);
+                if distance<=4.2 && self.tick>=current.skills[2] &&
+                    current.hero!="harmonia" {
+                    let _=self.command(id,current.seq+1,Command::Skill{slot:3});
+                    continue;
+                }
+                if self.tick>=current.skills[0]{
+                    let _=self.command(id,current.seq+1,Command::Skill{slot:1});
+                    continue;
+                }
+            }
+            if self.tick>=current.next_attack &&
+                self.find_perceived_target(id,2.8).is_some(){
+                let _=self.command(id,current.seq+1,Command::Attack);
+                continue;
+            }
+            // The agent only paths along lanes; no hidden hero position is
+            // consulted when selecting a destination or tuning its direction.
+            let lane=if current.slot==0{0}else{1};
+            let lane_y=if lane==0{3.0}else{9.0};
+            let aim=self.units.values().filter(|u|u.hp>0 &&
+                u.team!=current.team && u.lane==lane &&
+                u.kind.starts_with("tower")).min_by(|a,b|
+                    a.pos.distance(current.pos).total_cmp(&b.pos.distance(current.pos)))
+                .map(|u|u.pos).unwrap_or_else(||
+                    Point{x:if current.team=="blue"{18.6}else{1.4},y:lane_y});
+            let destination=if (current.pos.y-lane_y).abs()>0.25{
+                Point{x:current.pos.x,y:lane_y}
+            }else if current.pos.distance(aim)>2.4{
+                aim
+            }else{current.pos};
+            let dist=current.pos.distance(destination);
+            if dist<0.05{continue;}
+            let proposed=current.pos.toward(destination,dist.min(0.36));
+            if free(proposed)&&los(current.pos,proposed){
+                if let Some(p)=self.players.get_mut(&id){
+                    p.pos=proposed;
+                    p.facing=if p.team=="blue"{0.0}else{PI};
+                }
+            }
+        }
+    }
     pub fn step(&mut self){
         self.tick+=1;
         if self.phase==MatchPhase::Waiting {
@@ -718,6 +805,7 @@ impl Arena {
         }
         self.known.retain(|_,(expiry,_)|*expiry>=self.tick);
         self.known_units.retain(|_,expiry|*expiry>=self.tick);
+        self.step_practice_bots();
         // Passive physical contact within 1m is an audible, LOS-filtered cue.
         // This never reveals targets behind obstacles or outside close range.
         let heroes:Vec<Player>=self.players.values().filter(|p|p.alive()).cloned().collect();
@@ -1145,6 +1233,41 @@ mod tests {
         let replay_seq=a.players.get(&1).unwrap().seq;
         assert_eq!(replay_seq,3);
         a.command(1,4,Command::Scan).unwrap();
+    }
+
+    #[test]
+    fn practice_roster_is_3v3_with_one_human_and_five_unresumable_bots(){
+        let mut a=Arena::new();
+        a.join(1,"人类".into(),"lyra","human-token".into()).unwrap();
+        a.add_practice_bots().unwrap();
+        assert_eq!(a.required_players,6);
+        assert_eq!(a.players.len(),6);
+        assert_eq!(a.players.values().filter(|p|p.bot).count(),5);
+        assert_eq!(a.players.values().filter(|p|p.team=="blue").count(),3);
+        assert_eq!(a.players.values().filter(|p|p.team=="red").count(),3);
+        assert_eq!(a.connected_count(),1);
+        assert!(a.player_from_token("").is_none());
+        assert!(a.add_practice_bots().is_err());
+        assert_eq!(a.phase,MatchPhase::Waiting);
+        a.command(1,1,Command::Ready).unwrap();
+        assert_eq!(a.phase,MatchPhase::Fighting);
+    }
+    #[test]
+    fn practice_ai_moves_and_uses_authoritative_commands_without_human_inputs(){
+        let mut a=Arena::new();
+        a.join(1,"人类".into(),"harmonia","human-token".into()).unwrap();
+        a.add_practice_bots().unwrap();
+        a.command(1,1,Command::Ready).unwrap();
+        let bot=1_000_000_000u64;
+        let start=a.players.get(&bot).unwrap().pos;
+        for _ in 0..320{a.step();}
+        let p=a.players.get(&bot).unwrap();
+        assert!(p.pos.distance(start)>0.1 || p.seq>0,
+            "AI must not be a stationary fake player");
+        assert!(a.units.values().any(|u|u.kind=="creep"));
+        assert_eq!(a.connected_count(),1);
+        a.leave(1);
+        assert_eq!(a.connected_count(),0);
     }
 
 }

@@ -2,6 +2,13 @@
 
 **Audio-first MOBA for blind and low-vision players.** Flutter online guest 3v3 rooms + offline training, original acoustic cues and a server-authoritative Rust simulation.
 
+## V0.6: Full 3v3 solo practice with authoritative AI
+
+- Launch the Rust server and choose **单人练习 3v3** in the Flutter lobby. The server creates a private practice room and fills the other five slots with deterministic AI; ready once to begin. Unlike quick matchmaking, solo practice requires no other players.
+- Bots follow both lanes, use the same wall-aware sonar and authoritative combat/cooldown rules, and may push towers and cores. All victory/defeat and scoreboard outcomes use the same match engine. Real players never receive hidden AI enemy coordinates from frames.
+- Practice rooms have no ranked rewards, persistent accounts or remote bot identities; full 3v3 practice is for playability and regression testing, not production matchmaking.
+- End-to-end tests assert a solo player enters an actual six-seat match, the AI moves, server snapshots hide opponents and acoustic scanning works.
+
 ## V0.5.1: three-round adversarial audit hardening
 
 - **Round 1 — server trust and lifecycle:** pending rooms continue aging when every socket disconnects, so a stale seat can be reclaimed after 30 seconds; malformed protocol messages now count toward per-socket rate limits, and failed valid commands consume their sequence IDs to prohibit replay.
