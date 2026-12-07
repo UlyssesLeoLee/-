@@ -146,7 +146,7 @@ pub struct ScoreLine {
 #[derive(Clone, Debug, Serialize)]
 pub struct Frame {
     pub tick:u64, pub phase:String, pub winner:Option<String>,
-    pub scoreboard:Vec<ScoreLine>,
+    pub finish_reason:Option<String>, pub scoreboard:Vec<ScoreLine>,
     pub me:Player, pub allies:Vec<Player>, pub enemies:Vec<LastSeen>,
     pub units:Vec<Unit>, pub altar:Point, pub altar_team:Option<String>,
     pub altar_progress:f64, pub elapsed_seconds:u64, pub players_connected:usize,
@@ -177,7 +177,7 @@ impl RuleError {
 }
 pub struct Arena {
     pub tick:u64, pub phase:MatchPhase, pub winner:Option<String>,
-    pub required_players:usize,
+    pub finish_reason:Option<String>, pub required_players:usize,
     pub players:BTreeMap<u64,Player>,
     pub units:BTreeMap<u64,Unit>,
     pub events:BTreeMap<u64,VecDeque<Event>>,
@@ -192,7 +192,7 @@ impl Default for Arena { fn default()->Self {Self::new()} }
 impl Arena {
     pub fn new()->Self {
         let mut a=Self {
-            tick:0,phase:MatchPhase::Waiting,winner:None,
+            tick:0,phase:MatchPhase::Waiting,winner:None,finish_reason:None,
             required_players:2,players:BTreeMap::new(),
             units:BTreeMap::new(),events:BTreeMap::new(),known:BTreeMap::new(),
             next_unit:10000,last_wave:0,known_units:BTreeMap::new(),
@@ -692,12 +692,23 @@ impl Arena {
     fn finish(&mut self,winner:Option<&str>){
         if self.phase==MatchPhase::Finished{return;}
         self.phase=MatchPhase::Finished;self.winner=winner.map(str::to_string);
+        if self.finish_reason.is_none(){self.finish_reason=Some("core".into());}
+        let forfeited=self.finish_reason.as_deref()==Some("forfeit");
+        let timed=self.finish_reason.as_deref()==Some("timeout");
         let players:Vec<(u64,String)>=self.players.values().map(|p|(p.id,p.team.clone())).collect();
         for (id,team) in players {
             let (cue,message)=match winner{
-                Some(w) if w==team => ("victory","胜利，敌方基地已摧毁"),
-                Some(_) => ("defeat","失败，我方基地被摧毁"),
-                None => ("match_end","平局，双方基地战况相同"),
+                Some(w) if w==team => ("victory",if forfeited{
+                    "胜利，对方全队断线超过九十秒"
+                }else if timed{"胜利，规定时间结束时基地生命领先"}
+                else{"胜利，敌方基地已摧毁"}),
+                Some(_) => ("defeat",if forfeited{
+                    "失败，我方全队断线超过九十秒"
+                }else if timed{"失败，规定时间结束时基地生命落后"}
+                else{"失败，我方基地被摧毁"}),
+                None => ("match_end",if timed{
+                    "平局，规定时间结束双方基地生命相同"
+                }else{"平局，双方基地战况相同"}),
             };
             self.emit_to(id,Event::new(cue,message,0));
         }
@@ -789,6 +800,26 @@ impl Arena {
             return;
         }
         if self.phase!=MatchPhase::Fighting{return;}
+        // Ranked-like guest matches cannot be held hostage forever by a team
+        // which has disconnected completely. Give 90 seconds for reconnection.
+        // Practice AI matches never forfeit on this rule.
+        if !self.players.values().any(|p|p.bot){
+            for team in 0..2 {
+                let members:Vec<&Player>=self.players.values()
+                    .filter(|p|p.team_idx()==team).collect();
+                if members.is_empty(){continue;}
+                let offline=members.iter().all(|p|!p.connected &&
+                    p.disconnected_at.is_some_and(|t|
+                        self.tick.saturating_sub(t)>=1800));
+                let enemy_online=self.players.values()
+                    .any(|p|p.team_idx()!=team && p.connected);
+                if offline && enemy_online {
+                    self.finish_reason=Some("forfeit".into());
+                    self.finish(Some(side(1-team)));
+                    return;
+                }
+            }
+        }
         if self.tick-self.last_wave>=320{self.spawn_wave();self.last_wave=self.tick;}
         let ids:Vec<u64>=self.players.keys().copied().collect();
         for id in ids {
@@ -882,6 +913,7 @@ impl Arena {
         self.units.retain(|_,u|(u.hp>0 || u.kind!="creep") &&
             (u.kind!="creep" || self.tick.saturating_sub(u.born_at)<1800));
         if self.tick>20*60*12 {
+            self.finish_reason=Some("timeout".into());
             let blue:i32=self.units.values().filter(|u|u.team=="blue"&&u.kind=="core").map(|u|u.hp).sum();
             let red:i32=self.units.values().filter(|u|u.team=="red"&&u.kind=="core").map(|u|u.hp).sum();
             self.finish(if blue==red{None}else if blue>red{Some("blue")}else{Some("red")});
@@ -912,7 +944,7 @@ impl Arena {
             }).collect()
         }else{Vec::new()};
         Some(Frame{tick:self.tick,phase:self.phase.label().into(),winner:self.winner.clone(),
-            scoreboard,
+            finish_reason:self.finish_reason.clone(),scoreboard,
             me,allies,enemies,units,altar:self.altar,
             cooldowns,attack_cooldown,scan_cooldown,
             altar_team:self.altar_owner.map(|t|side(t).into()),
@@ -1265,6 +1297,36 @@ mod tests {
         assert_eq!(a.connected_count(),1);
         a.leave(1);
         assert_eq!(a.connected_count(),0);
+    }
+
+    #[test]
+    fn disconnected_entire_team_forfeits_after_90_seconds_not_before(){
+        let mut a=two();
+        for u in a.units.values_mut().filter(|u|u.kind=="core"){
+            u.hp=50000;u.max_hp=50000;
+        }
+        a.leave(2);
+        for _ in 0..1799{a.step();}
+        assert_eq!(a.phase,MatchPhase::Fighting);
+        a.step();
+        assert_eq!(a.phase,MatchPhase::Finished);
+        assert_eq!(a.winner,Some("blue".into()));
+        assert_eq!(a.frame(1).unwrap().finish_reason,Some("forfeit".into()));
+        assert!(a.drain(1).iter().any(|e|
+            e.cue=="victory" && e.text.contains("九十秒")));
+    }
+    #[test]
+    fn teammate_reconnection_cancels_forfeit_timer(){
+        let mut a=two();
+        for u in a.units.values_mut().filter(|u|u.kind=="core"){
+            u.hp=50000;u.max_hp=50000;
+        }
+        a.leave(2);
+        for _ in 0..1200{a.step();}
+        a.join(2,"红方".into(),"guardian","token2".into()).unwrap();
+        for _ in 0..800{a.step();}
+        assert_eq!(a.phase,MatchPhase::Fighting);
+        assert_eq!(a.finish_reason,None);
     }
 
 }

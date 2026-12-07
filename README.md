@@ -6,6 +6,7 @@
 
 - Launch the Rust server and choose **单人练习 3v3** in the Flutter lobby. The server creates a private practice room and fills the other five slots with deterministic AI; ready once to begin. Unlike quick matchmaking, solo practice requires no other players.
 - Bots follow both lanes, use the same wall-aware sonar and authoritative combat/cooldown rules, and may push towers and cores. All victory/defeat and scoreboard outcomes use the same match engine. Real players never receive hidden AI enemy coordinates from frames.
+- Disconnected human teams forfeit after 90 seconds if an opponent remains online; reconnecting cancels the countdown. Practice matches are exempt. The final spoken result distinguishes core destruction, disconnection forfeiture, and time-limit judgment.
 - Practice rooms have no ranked rewards, persistent accounts or remote bot identities; full 3v3 practice is for playability and regression testing, not production matchmaking.
 - End-to-end tests assert a solo player enters an actual six-seat match, the AI moves, server snapshots hide opponents and acoustic scanning works.
 

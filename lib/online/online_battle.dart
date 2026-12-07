@@ -196,9 +196,15 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           final me=map(data['me']);
           final score='，个人击杀'+(me?['kills']??0).toString()+
               '，死亡'+(me?['deaths']??0).toString();
-          report((data['winner']==null?'双方平局':
-             (win?'胜利！敌方基地被摧毁':'比赛结束，我方落败'))+score,
-             urgent:true);
+          final reason=(data['finish_reason']??'core').toString();
+          final ending=reason=='forfeit'?
+            (win?'胜利，对方全队超时断线':'失败，我方全队超时断线'):
+            reason=='timeout'?
+              (data['winner']==null?'规定时间结束，平局':
+                (win?'计时结束，基地生命领先获胜':'计时结束，基地生命落后失败')):
+              (data['winner']==null?'双方平局':
+                (win?'胜利！敌方基地被摧毁':'比赛结束，我方落败'));
+          report(ending+score,urgent:true);
         }
       case 'event':
         final ev=map(packet['data']);if(ev==null)return;
