@@ -717,7 +717,7 @@ impl Arena {
     /// Shared rule engine, not a separate mock client. AI attacks are gated by
     /// the same scan memory, LOS, cooldown and attack commands as a human.
     fn step_practice_bots(&mut self){
-        if self.phase!=MatchPhase::Fighting || self.tick%5!=0{return;}
+        if self.phase!=MatchPhase::Fighting || !self.tick.is_multiple_of(5){return;}
         let bots:Vec<u64>=self.players.values().filter(|p|p.bot)
             .map(|p|p.id).collect();
         for id in bots {
@@ -725,12 +725,10 @@ impl Arena {
                 Some(p) if p.alive()=>p.clone(),_=>continue
             };
             // Sense periodically using the same geometry and output cap.
-            if self.tick>=bot.next_scan{
-                if self.scan(id).is_ok(){
-                    if let Some(p)=self.players.get_mut(&id){
-                        p.next_scan=self.tick+48;
-                    }
-                }
+            if self.tick>=bot.next_scan &&
+                self.scan(id).is_ok() &&
+                let Some(p)=self.players.get_mut(&id){
+                p.next_scan=self.tick+48;
             }
             let current=match self.players.get(&id){Some(p)=>p.clone(),None=>continue};
             if current.hp*2<current.max_hp && self.tick>=current.skills[1]{
@@ -774,11 +772,10 @@ impl Arena {
             let dist=current.pos.distance(destination);
             if dist<0.05{continue;}
             let proposed=current.pos.toward(destination,dist.min(0.36));
-            if free(proposed)&&los(current.pos,proposed){
-                if let Some(p)=self.players.get_mut(&id){
-                    p.pos=proposed;
-                    p.facing=if p.team=="blue"{0.0}else{PI};
-                }
+            if free(proposed)&&los(current.pos,proposed) &&
+                let Some(p)=self.players.get_mut(&id){
+                p.pos=proposed;
+                p.facing=if p.team=="blue"{0.0}else{PI};
             }
         }
     }
