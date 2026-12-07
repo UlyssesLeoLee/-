@@ -23,7 +23,7 @@ jobs:
       - name: Downloadable completed audio assets
         uses: actions/upload-artifact@v4
         with:
-          name: echo-front-audio-51-cues
+          name: echo-front-audio-52-cues
           path: assets/audio/
           if-no-files-found: error
           retention-days: 30

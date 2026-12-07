@@ -18,7 +18,7 @@ class CatalogTest(unittest.TestCase):
             })
     def test_required_gameplay_events(self):
         ids = {c['id'] for c in catalog}
-        required = {'pulse','wall','creep','enemy','ally','tower','core','altar',
+        required = {'pulse','wall','indirect','creep','enemy','ally','tower','core','altar',
             'attack','hit','miss','skill_arrow','skill_shield','skill_storm',
             'wave','tower_down','altar_claim','victory','defeat','low_health',
             'death','respawn','blocked','cooldown','ui_confirm','recon_contact',

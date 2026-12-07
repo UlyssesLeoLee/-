@@ -456,6 +456,49 @@ impl Arena {
         };
         Ok(echoed)
     }
+    /// Gameplay diffraction, not a physically accurate wave simulator.
+    /// A hidden hero can cause ONE coarse wall-edge clue per obstacle.
+    /// The clue carries neither unit ID nor team nor precise target position.
+    fn indirect_hero_echoes(&self, me:&Player, reach:f64)->Vec<Echo>{
+        let mut bins=BTreeMap::<usize,(f64,f64)>::new();
+        for hero in self.players.values().filter(|p|
+            p.id!=me.id&&p.team!=me.team&&p.alive()){
+            if los(me.pos,hero.pos){continue;}
+            for (index,wall) in WALLS.iter().enumerate(){
+                if !wall.intersects(me.pos,hero.pos){continue;}
+                let left=me.pos.x<wall.x0&&hero.pos.x>wall.x1;
+                let right=me.pos.x>wall.x1&&hero.pos.x<wall.x0;
+                if !left&&!right{continue;}
+                let (entry_x,exit_x)=if left{
+                    (wall.x0,wall.x1)
+                }else{(wall.x1,wall.x0)};
+                for edge_y in [wall.y0,wall.y1]{
+                    let entry=Point{x:entry_x,y:edge_y};
+                    let exit=Point{x:exit_x,y:edge_y};
+                    // Ignore edge paths that would penetrate a second wall.
+                    if WALLS.iter().enumerate().any(|(i,other)|
+                        i!=index && (other.intersects(me.pos,entry)||
+                        other.intersects(exit,hero.pos))){continue;}
+                    let length=me.pos.distance(entry)+
+                        entry.distance(exit)+exit.distance(hero.pos);
+                    let bearing=angle((entry.y-me.pos.y)
+                        .atan2(entry.x-me.pos.x)-me.facing);
+                    if bearing.abs()>PI/3.0||length>reach*1.6{continue;}
+                    let current=bins.entry(index).or_insert((length,bearing));
+                    if length<current.0{*current=(length,bearing);}
+                }
+            }
+        }
+        bins.into_values().map(|(length,bearing)|{
+            let coarse_distance=(length/2.0).round()*2.0;
+            let coarse_angle=(bearing/(PI/6.0)).round()
+                .clamp(-2.0,2.0)*(PI/6.0);
+            Echo{kind:"indirect".into(),label:"疑似墙后活动".into(),
+                distance:coarse_distance.max(2.0),angle:coarse_angle,
+                delay_ms:(62.0*coarse_distance).round() as u32,
+                target_id:None,team:None}
+        }).collect()
+    }
     fn scan(&mut self,id:u64)->Result<Vec<Echo>,RuleError>{
         let me=self.players.get(&id).ok_or(RuleError::UnknownPlayer)?.clone();
         let reach=9.0+f64::from(me.sonar_rank);
@@ -513,11 +556,12 @@ impl Arena {
                 distance:d,angle:a,delay_ms:(62.0*d).round() as u32,
                 target_id:None,team:None});
         }
+        echoes.extend(self.indirect_hero_echoes(&me,reach));
         // Reserve limited sound channels for actual enemies before ambience.
         echoes.sort_by(|a,b|{
             let priority=|e:&Echo|match e.kind.as_str(){
                 "enemy"=>0,"ally"=>1,"tower"|"core"=>2,
-                "creep"=>3,"altar"=>4,_=>5
+                "creep"=>3,"indirect"=>4,"altar"=>5,_=>6
             };
             priority(a).cmp(&priority(b)).then(a.delay_ms.cmp(&b.delay_ms))
         });
@@ -1327,6 +1371,27 @@ mod tests {
         for _ in 0..800{a.step();}
         assert_eq!(a.phase,MatchPhase::Fighting);
         assert_eq!(a.finish_reason,None);
+    }
+
+    #[test]
+    fn wall_edge_diffraction_is_coarse_non_targetable_and_never_grants_sight(){
+        let mut a=two();
+        a.players.get_mut(&1).unwrap().pos=Point{x:7.0,y:5.5};
+        a.players.get_mut(&1).unwrap().facing=0.0;
+        a.players.get_mut(&2).unwrap().pos=Point{x:10.0,y:5.5};
+        let seen=a.command(1,2,Command::Scan).unwrap();
+        assert!(!seen.iter().any(|e|e.kind=="enemy"));
+        let hints:Vec<&Echo>=seen.iter().filter(|e|e.kind=="indirect").collect();
+        assert!(!hints.is_empty(),"wall-edge wave hint should aid navigation");
+        assert!(hints.iter().all(|e|e.target_id.is_none() && e.team.is_none()));
+        assert!(hints.iter().all(|e|e.distance.fract()==0.0 &&
+            e.angle.abs()<=PI/3.0));
+        assert!(a.frame(1).unwrap().enemies.is_empty());
+        assert!(a.known.get(&(1,2)).is_none());
+        for _ in 0..16{a.step();}
+        let hp=a.players.get(&2).unwrap().hp;
+        a.command(1,3,Command::AttackTarget{target:2}).unwrap();
+        assert_eq!(a.players.get(&2).unwrap().hp,hp);
     }
 
 }
