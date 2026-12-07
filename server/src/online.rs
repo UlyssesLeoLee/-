@@ -268,11 +268,15 @@ impl Arena {
         self.events.entry(id).or_default().drain(..).collect()
     }
     pub fn command(&mut self,id:u64,seq:u64,cmd:Command)->Result<Vec<Echo>,RuleError> {
-        let me=self.players.get(&id).ok_or(RuleError::UnknownPlayer)?;
-        if seq<=me.seq {return Err(RuleError::InvalidSequence);}
+        let last_seq=self.players.get(&id).ok_or(RuleError::UnknownPlayer)?.seq;
+        if seq<=last_seq {return Err(RuleError::InvalidSequence);}
+        // Consume a syntactically valid command sequence before checking rules.
+        // Rejected moves, invalid shops and cooldown errors must not be replayable.
+        self.players.get_mut(&id).expect("validated").seq=seq;
+        let me=self.players.get(&id).expect("validated");
         if matches!(cmd,Command::Ready) {
             if self.phase!=MatchPhase::Waiting{return Err(RuleError::Finished);}
-            if let Some(p)=self.players.get_mut(&id) {p.ready=true;p.seq=seq;}
+            if let Some(p)=self.players.get_mut(&id) {p.ready=true;}
             let a=self.players.values().any(|p|p.ready && p.team=="blue");
             let b=self.players.values().any(|p|p.ready && p.team=="red");
             if a && b && self.players.len()>=self.required_players &&
@@ -431,7 +435,6 @@ impl Arena {
                 vec![]
             }
         };
-        self.players.get_mut(&id).expect("validated").seq=seq;
         Ok(echoed)
     }
     fn scan(&mut self,id:u64)->Result<Vec<Echo>,RuleError>{
@@ -893,10 +896,10 @@ mod tests {
         let mut a=two();
         a.players.get_mut(&1).unwrap().pos=Point{x:8.0,y:6.0};
         assert_eq!(a.command(1,2,Command::Move{forward:1.0,strafe:0.0}),Err(RuleError::Blocked));
-        assert_eq!(a.command(1,2,Command::Move{forward:2.0,strafe:0.0}),Err(RuleError::InvalidInput));
+        assert_eq!(a.command(1,3,Command::Move{forward:2.0,strafe:0.0}),Err(RuleError::InvalidInput));
         a.players.get_mut(&1).unwrap().pos=Point{x:2.0,y:9.0};
         a.players.get_mut(&1).unwrap().gold=60;
-        assert!(a.command(1,2,Command::Buy{kind:"blade".into()}).is_ok());
+        assert!(a.command(1,4,Command::Buy{kind:"blade".into()}).is_ok());
         assert_eq!(a.players.get(&1).unwrap().bonus,6);
     }
     #[test]
@@ -917,9 +920,9 @@ mod tests {
         a.command(1,2,Command::Attack).unwrap();
         assert_eq!(a.players.get(&2).unwrap().hp,old_hp);
         assert_eq!(a.command(1,3,Command::Attack),Err(RuleError::RateLimited));
-        a.command(1,3,Command::Scan).unwrap();
+        a.command(1,4,Command::Scan).unwrap();
         for _ in 0..16 {a.step();}
-        a.command(1,4,Command::Attack).unwrap();
+        a.command(1,5,Command::Attack).unwrap();
         assert!(a.players.get(&2).unwrap().hp<old_hp);
     }
     #[test]
@@ -1066,12 +1069,12 @@ mod tests {
         assert_eq!(a.command(1,5,Command::Buy{kind:"forged".into()}),
             Err(RuleError::InvalidInput));
         assert_eq!(a.players.get(&1).unwrap().gold,290);
-        for seq in 5..7 {
+        for seq in 6..8 {
             a.command(1,seq,Command::Buy{kind:"armor".into()})
                 .unwrap_or_else(|_|panic!("armor should upgrade through rank 3"));
         }
         assert_eq!(a.players.get(&1).unwrap().armor_rank,3);
-        assert_eq!(a.command(1,7,Command::Buy{kind:"armor".into()}),
+        assert_eq!(a.command(1,8,Command::Buy{kind:"armor".into()}),
             Err(RuleError::InvalidInput));
     }
     #[test]
@@ -1123,10 +1126,25 @@ mod tests {
         assert_eq!(a.command(1,3,Command::Ping{call:"day".into()}),
             Err(RuleError::RateLimited));
         for _ in 0..40{a.step();}
-        assert_eq!(a.command(1,3,Command::Ping{call:"secret-coordinate".into()}),
+        assert_eq!(a.command(1,4,Command::Ping{call:"secret-coordinate".into()}),
             Err(RuleError::InvalidInput));
-        a.command(1,3,Command::Ping{call:"day".into()}).unwrap();
+        a.command(1,5,Command::Ping{call:"day".into()}).unwrap();
         assert!(a.drain(1).iter().any(|e|e.text.contains("日线")));
+    }
+
+    #[test]
+    fn rejected_commands_consume_sequence_and_cannot_be_replayed(){
+        let mut a=two();
+        assert_eq!(a.command(1,2,Command::Move{forward:2.0,strafe:0.0}),
+            Err(RuleError::InvalidInput));
+        assert_eq!(a.players.get(&1).unwrap().seq,2);
+        assert_eq!(a.command(1,2,Command::Scan),Err(RuleError::InvalidSequence));
+        assert_eq!(a.command(1,3,Command::Buy{kind:"not-for-sale".into()}),
+            Err(RuleError::InvalidInput));
+        assert_eq!(a.command(1,3,Command::Ready),Err(RuleError::InvalidSequence));
+        let replay_seq=a.players.get(&1).unwrap().seq;
+        assert_eq!(replay_seq,3);
+        a.command(1,4,Command::Scan).unwrap();
     }
 
 }

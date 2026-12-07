@@ -170,9 +170,26 @@ async fn connection(stream:WebSocket,state:ServerState){
     loop{
         tokio::select!{
             item=read.next()=>{
-                let message=match item{
-                    Some(Ok(Message::Text(data)))=>data,
+                let packet=match item{
                     Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,
+                    Some(Ok(packet))=>packet,
+                };
+                // Count every non-close frame, including malformed text, binary
+                // and control frames, before choosing any protocol parser.
+                // This prevents a socket from bypassing quotas with binary floods.
+                if command_window.elapsed()>=Duration::from_secs(1){
+                    command_window=Instant::now();command_count=0;abuse=0;
+                }
+                command_count+=1;
+                if command_count>24 {
+                    abuse+=1;
+                    if abuse>10 {break;}
+                    if send_json(&mut write,json!({"type":"error",
+                        "message":"操作频率过高，请降低请求速度"})).await.is_err(){break;}
+                    continue;
+                }
+                let message=match packet{
+                    Message::Text(data)=>data,
                     _=>continue,
                 };
                 let parsed:ClientMessage=match serde_json::from_str(&message){
@@ -188,17 +205,6 @@ async fn connection(stream:WebSocket,state:ServerState){
                     continue;
                 };
                 let is_scan=matches!(cmd,Command::Scan);
-                if command_window.elapsed()>=Duration::from_secs(1){
-                    command_window=Instant::now();command_count=0;abuse=0;
-                }
-                command_count+=1;
-                if command_count>24 {
-                    abuse+=1;
-                    if abuse>10 {break;}
-                    if send_json(&mut write,json!({"type":"error",
-                        "message":"操作频率过高，请降低请求速度"})).await.is_err(){break;}
-                    continue;
-                }
                 let result={arena.lock().await.command(id,seq,cmd)};
                 match result{
                     Ok(echoes)=>{
@@ -230,6 +236,16 @@ async fn connection(stream:WebSocket,state:ServerState){
     }
     arena.lock().await.leave(id);
 }
+/// An unoccupied waiting room must keep its lease clock moving.
+fn advance_room(idle:&mut u32,arena:&mut Arena){
+    if arena.connected_count()==0 {
+        *idle=idle.saturating_add(1);
+        if arena.phase==MatchPhase::Waiting{arena.step();}
+    }else{
+        *idle=0;
+        arena.step();
+    }
+}
 #[tokio::main]
 async fn main()->Result<(),Box<dyn std::error::Error>>{
     let port=std::env::var("ECHO_PORT").unwrap_or_else(|_|"3000".into())
@@ -248,12 +264,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
             let mut rooms=update.rooms.lock().await;
             for entry in rooms.values_mut(){
                 let mut arena=entry.arena.lock().await;
-                if arena.connected_count()==0{
-                    entry.idle+=1;
-                }else{
-                    entry.idle=0;
-                    arena.step();
-                }
+                advance_room(&mut entry.idle,&mut arena);
             }
             rooms.retain(|_,r|r.idle<12000);
         }
@@ -282,5 +293,28 @@ mod tests{
             r#"{"type":"move","seq":10,"forward":1,"strafe":0}"#).unwrap();
         assert!(matches!(parse_command(p),Some((10,Command::Move{..}))));
         assert_eq!(limit_name("\n  \u{0}测试  "), "测试");
+    }
+    #[test]
+    fn empty_waiting_lobby_still_reclaims_abandoned_seats(){
+        let mut a=Arena::new();
+        a.join(7,"离线玩家".into(),"lyra","token7".into()).unwrap();
+        a.leave(7);
+        let mut idle=0;
+        for _ in 0..600 {advance_room(&mut idle,&mut a);}
+        assert_eq!(idle,600);
+        assert!(a.players.is_empty());
+    }
+    #[test]
+    fn no_connected_players_does_not_auto_finish_a_started_match(){
+        let mut a=Arena::new();
+        a.join(1,"蓝方".into(),"lyra","token1".into()).unwrap();
+        a.join(2,"红方".into(),"lyra","token2".into()).unwrap();
+        a.command(1,1,Command::Ready).unwrap();
+        a.command(2,1,Command::Ready).unwrap();
+        a.leave(1);a.leave(2);
+        let original=a.tick;let mut idle=0;
+        for _ in 0..100{advance_room(&mut idle,&mut a);}
+        assert_eq!(idle,100);
+        assert_eq!(a.tick,original);
     }
 }

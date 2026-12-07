@@ -9,6 +9,16 @@ void main(){
     expect(policy.shouldNotify('前方障碍',11699),false);
     expect(policy.shouldNotify('前方障碍',11700),true);
   });
+  test('urgent alerts supersede queued sonar and ordinary speech',(){
+    final gate=PriorityCueEpoch();
+    final old=gate.beginSonar();
+    expect(gate.valid(old),true);
+    gate.interrupt();
+    expect(gate.valid(old),false);
+    final next=gate.beginSonar();
+    expect(gate.valid(next),true);
+    expect(gate.valid(old),false);
+  });
   test('economic and cooldown failures must be speakable',(){
     final policy=ErrorFeedbackPolicy();
     expect(policy.shouldSpeak('金币不足'),true);
