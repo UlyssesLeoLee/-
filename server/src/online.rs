@@ -1387,7 +1387,7 @@ mod tests {
         assert!(hints.iter().all(|e|e.distance.fract()==0.0 &&
             e.angle.abs()<=PI/3.0));
         assert!(a.frame(1).unwrap().enemies.is_empty());
-        assert!(a.known.get(&(1,2)).is_none());
+        assert!(!a.known.contains_key(&(1,2)));
         for _ in 0..16{a.step();}
         let hp=a.players.get(&2).unwrap().hp;
         a.command(1,3,Command::AttackTarget{target:2}).unwrap();
