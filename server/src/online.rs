@@ -1394,4 +1394,23 @@ mod tests {
         assert_eq!(a.players.get(&2).unwrap().hp,hp);
     }
 
+    #[test]
+    fn a_practice_match_reaches_a_result_and_bots_engage_towers(){
+        let mut a=Arena::new();
+        a.join(1,"真人".into(),"lyra","human".into()).unwrap();
+        a.add_practice_bots().unwrap();
+        a.command(1,1,Command::Ready).unwrap();
+        for _ in 0..14_450{
+            if a.phase==MatchPhase::Finished{break;}
+            a.step();
+        }
+        assert_eq!(a.phase,MatchPhase::Finished);
+        assert_eq!(a.frame(1).unwrap().scoreboard.len(),6);
+        assert!(a.units.values().any(|u|
+            u.kind.starts_with("tower") && u.hp<u.max_hp),
+            "bots should actually damage at least one tower, not just walk");
+        assert!(matches!(a.finish_reason.as_deref(),
+            Some("core")|Some("timeout")));
+    }
+
 }
