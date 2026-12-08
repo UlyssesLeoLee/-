@@ -152,7 +152,9 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           if(last>sequence)sequence=last;
         });
         audio.play('ui_confirm');
-        report('进入房间成功，'+(team=='blue'?'蓝队':'红队')+'，请按准备',urgent:true);
+        report('进入房间成功，'+(team=='blue'?'蓝队':'红队')+
+          (room.text.startsWith('practice-')?'，五名AI已补位':'')+
+          '，请按准备',urgent:true);
       case 'frame':
         final data=map(packet['data']);if(data==null)return;
         final old=frame?['phase'];
@@ -194,9 +196,15 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
           final me=map(data['me']);
           final score='，个人击杀'+(me?['kills']??0).toString()+
               '，死亡'+(me?['deaths']??0).toString();
-          report((data['winner']==null?'双方平局':
-             (win?'胜利！敌方基地被摧毁':'比赛结束，我方落败'))+score,
-             urgent:true);
+          final reason=(data['finish_reason']??'core').toString();
+          final ending=reason=='forfeit'?
+            (win?'胜利，对方全队超时断线':'失败，我方全队超时断线'):
+            reason=='timeout'?
+              (data['winner']==null?'规定时间结束，平局':
+                (win?'计时结束，基地生命领先获胜':'计时结束，基地生命落后失败')):
+              (data['winner']==null?'双方平局':
+                (win?'胜利！敌方基地被摧毁':'比赛结束，我方落败'));
+          report(ending+score,urgent:true);
         }
       case 'event':
         final ev=map(packet['data']);if(ev==null)return;
@@ -560,6 +568,10 @@ class _OnlineBattleScreenState extends State<OnlineBattleScreen> {
         room.text='quick';joinRoom();
       },icon:const Icon(Icons.groups),
         label:const Text('快速匹配 3v3（凑齐六人再开始）')),
+      OutlinedButton.icon(onPressed:connecting?null:(){
+        room.text='practice';joinRoom();
+      },icon:const Icon(Icons.smart_toy),
+        label:const Text('单人练习 3v3（五名服务器AI补位）')),
       TextButton.icon(onPressed:guide,icon:const Icon(Icons.hearing),
         label:const Text('新手语音引导（共五课）')),
       TextButton.icon(onPressed:openAudioLab,icon:const Icon(Icons.tune),

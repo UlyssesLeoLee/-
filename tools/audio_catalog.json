@@ -457,5 +457,14 @@
     "description": "基地遭受攻击",
     "bus": "sfx",
     "priority": 0
+  },
+  {
+    "id": "indirect",
+    "style": "sweep",
+    "hz": 315,
+    "seconds": 0.78,
+    "description": "墙后绕射回声，只有不确定方位而不允许锁定",
+    "bus": "echo",
+    "priority": 1
   }
 ]

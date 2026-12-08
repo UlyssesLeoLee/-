@@ -2,6 +2,14 @@
 
 **Audio-first MOBA for blind and low-vision players.** Flutter online guest 3v3 rooms + offline training, original acoustic cues and a server-authoritative Rust simulation.
 
+## V0.6: Full 3v3 solo practice with authoritative AI
+
+- Launch the Rust server and choose **单人练习 3v3** in the Flutter lobby. The server creates a private practice room and fills the other five slots with deterministic AI; ready once to begin. Unlike quick matchmaking, solo practice requires no other players.
+- Bots follow both lanes, use the same wall-aware sonar and authoritative combat/cooldown rules, and may push towers and cores. All victory/defeat and scoreboard outcomes use the same match engine. Real players never receive hidden AI enemy coordinates from frames.
+- Disconnected human teams forfeit after 90 seconds if an opponent remains online; reconnecting cancels the countdown. Practice matches are exempt. The final spoken result distinguishes core destruction, disconnection forfeiture, and time-limit judgment.
+- Practice rooms have no ranked rewards, persistent accounts or remote bot identities; full 3v3 practice is for playability and regression testing, not production matchmaking.
+- End-to-end tests assert a solo player enters an actual six-seat match, the AI moves, server snapshots hide opponents and acoustic scanning works.
+
 ## V0.5.1: three-round adversarial audit hardening
 
 - **Round 1 — server trust and lifecycle:** pending rooms continue aging when every socket disconnects, so a stale seat can be reclaimed after 30 seconds; malformed protocol messages now count toward per-socket rate limits, and failed valid commands consume their sequence IDs to prohibit replay.
@@ -27,7 +35,7 @@ See [V0.5 tactics and review](docs/V0.5_design_review.md) for engineering gates 
 - **Fair sonar**: every scan, including empty air, produces a response; acoustic events are prioritized before visibility is granted. Heroes behind walls stay hidden. Attacking without detection is not a free radar, and missed attacks consume cooldown.
 - **Manual tactical target lock**: scan, select a detected unit using `F` / `切换锁定目标`, then use `J` / basic attack. All selected IDs, line-of-sight and range are revalidated by the Rust authority.
 - **Screen-reader first**: talk-to-move / tap-to-stop navigation, immediate pulse, spoken spatial directions and stale target ages, team-only pings, critical core/tower alarms, a five-step in-room spoken tutorial and six-level guided offline missions.
-- **Sound accessibility controls**: 51 original cues in an in-game listening gallery; adjustable master audio and speech rate, default speech-on with TalkBack/VoiceOver semantics. The sounds still need professional human identification testing.
+- **Sound accessibility controls**: 52 original cues in an in-game listening gallery; adjustable master audio and speech rate, default speech-on with TalkBack/VoiceOver semantics. The sounds still need professional human identification testing.
 - **Deterministic battle end**: win/lose/tie without blue-side bias, results include public kills/deaths/level, cooldown data included in filtered server frame, creep and abandoned waiting-seat lifecycle capped.
 - **Network safety for playtests**: default localhost binding, explicit opt-in for LAN, browser Origin allowlist, 512-session global ceiling and 24 commands/sec per socket. It is not hardened for open internet production.
 - **Automated red-team gates**: six-client real WebSocket queue/ready/start/sonar and reconnection, Rust tests for radar exploit, obstruction, last-seen precision, full match objective loop, tie, team privacy and memory limits, Flutter widget tests, WAV validation, Android/Web/Linux builds.

@@ -108,6 +108,10 @@ async fn connection(stream:WebSocket,state:ServerState){
     let candidate={
         let mut rooms=state.rooms.lock().await;
         let mut actual_room=requested.clone();
+        if requested=="practice"{
+            actual_room=format!("practice-{}",Uuid::new_v4().simple()
+                .to_string().chars().take(12).collect::<String>());
+        }
         if requested=="quick"{
             for (name,slot) in rooms.iter(){
                 if !name.starts_with("quick-"){continue;}
@@ -127,7 +131,8 @@ async fn connection(stream:WebSocket,state:ServerState){
         if !rooms.contains_key(&actual_room)&&rooms.len()>=128{
             None
         }else{
-            let is_fast=actual_room.starts_with("quick-");
+            let is_fast=actual_room.starts_with("quick-")||
+                actual_room.starts_with("practice-");
             let arena=rooms.entry(actual_room.clone()).or_insert_with(||RoomSlot{
                 arena:Arc::new(Mutex::new(if is_fast{
                     Arena::for_full_team_queue()
@@ -148,6 +153,13 @@ async fn connection(stream:WebSocket,state:ServerState){
         let id=existing.unwrap_or_else(||state.ids.fetch_add(1,Ordering::SeqCst));
         let token=if existing.is_some() {incoming}else{Uuid::new_v4().to_string()};
         let result=arena.join(id,limit_name(&name),&hero,token.clone());
+        // A newly created private practice room gets exactly five server-
+        // controlled occupants. Reconnection never regenerates AI seats.
+        if result.is_ok()&&room.starts_with("practice-")&&
+            arena.players.len()==1 {
+            arena.add_practice_bots()
+                .expect("a single human in a fresh practice arena");
+        }
         let last_seq=arena.players.get(&id).map(|p|p.seq).unwrap_or(0);
         (id,token,result,last_seq)
     };

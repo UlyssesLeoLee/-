@@ -10,6 +10,7 @@ void main() {
     expect(find.text('玩家昵称'), findsOneWidget);
     expect(find.text('加入 / 重连'), findsOneWidget);
     expect(find.text('快速匹配 3v3（凑齐六人再开始）'), findsOneWidget);
+    expect(find.text('单人练习 3v3（五名服务器AI补位）'), findsOneWidget);
     expect(find.text('新手语音引导（共五课）'), findsOneWidget);
   });
 }

@@ -173,6 +173,36 @@ def main(port):
                     client.close()
                 except OSError:
                     pass
+        # Solo practice is a real 3v3 with five deterministic server AI seats.
+        practice=Client(port)
+        try:
+            practice.send({"type":"join","room":"practice",
+                "name":"练习真人","hero":"harmonia","resume_token":None})
+            welcome=practice.until("welcome")
+            assert welcome["room"].startswith("practice-"), welcome
+            waiting=practice.until("frame",
+                lambda packet: packet["data"]["ready_count"]==5)
+            data=waiting["data"]
+            assert data["required_players"]==6
+            assert data["players_connected"]==1
+            assert len(data["allies"])==2
+            assert all(p["bot"] for p in data["allies"])
+            assert data["enemies"]==[], "AI enemy coordinates must not leak"
+            initial={x["id"]:(x["pos"]["x"],x["pos"]["y"])
+                     for x in data["allies"]}
+            practice.send({"type":"ready","seq":1})
+            started=practice.until("frame",
+                lambda packet: packet["data"]["phase"]=="fighting")
+            moved=practice.until("frame",
+                lambda packet: packet["data"]["tick"]>=25 and
+                any((p["pos"]["x"],p["pos"]["y"])!=initial[p["id"]]
+                    for p in packet["data"]["allies"]),timeout=8)
+            assert moved["data"]["players_connected"]==1
+            practice.send({"type":"scan","seq":2})
+            practice.until("echoes")
+            print("PASS: solo practice is a real match with 5 autonomous AI and hidden opponents")
+        finally:
+            practice.close()
         # Malformed command types must count against the socket's rate budget.
         malicious=Client(port)
         try:
